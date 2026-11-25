@@ -652,6 +652,63 @@ export async function submitConcatVideos(
   }
 }
 
+export interface MergeSelectedSegmentItem {
+  start: number;
+  end: number;
+  topic?: string;
+}
+
+export interface MergeSelectedClipsPayload {
+  videoName: string;
+  lesson?: string;
+  user?: string;
+  segments: MergeSelectedSegmentItem[];
+}
+
+export interface MergeSelectedClipsResponse {
+  status: string;
+  message: string;
+  outputFile?: string;
+  downloadUrl?: string;
+  outputSizeBytes?: number;
+  executionTimeMs?: number;
+  mergedCount?: number;
+}
+
+/**
+ * Cắt và ghép các phân đoạn được chọn (liền kề hoặc cách quãng) thành 1 file clip MP4 (POST /api/video/merge-clips)
+ */
+export async function submitMergeSelectedClips(
+  payload: MergeSelectedClipsPayload
+): Promise<ApiResponse<MergeSelectedClipsResponse>> {
+  try {
+    const res = await fetch(`${API_BASE}/merge-clips`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      let errorMsg = `HTTP ${res.status}: ${res.statusText}`;
+      try {
+        const errJson = await res.json();
+        if (errJson && typeof errJson.error === "string") {
+          errorMsg = errJson.error;
+        }
+      } catch {}
+      throw new Error(errorMsg);
+    }
+
+    const data: MergeSelectedClipsResponse = await res.json();
+    return { data, source: "api" };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : "Không thể kết nối API gộp clip",
+      source: "fallback",
+    };
+  }
+}
+
 /**
  * Gửi yêu cầu xóa một phân đoạn (segment) tới Backend API.
  */

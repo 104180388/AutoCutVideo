@@ -1,4 +1,4 @@
-import { VideoPart } from "@/types";
+import { Segment, VideoPart } from "@/types";
 
 /**
  * Định dạng số giây sang chuỗi mm:ss hoặc hh:mm:ss
@@ -122,4 +122,63 @@ export function recalculateParts(
   });
 
   return parts;
+}
+
+/**
+ * Kiểm tra danh sách id phân đoạn được chọn có nằm liền kề nhau trên timeline không (VD: đoạn 3-4 -> true; đoạn 4 & 6 -> false).
+ */
+export function areSegmentsAdjacent(segments: Segment[], selectedIds: string[]): boolean {
+  if (selectedIds.length < 2) return false;
+  const indices = selectedIds
+    .map((id) => segments.findIndex((s) => s.id === id))
+    .filter((idx) => idx >= 0)
+    .sort((a, b) => a - b);
+
+  if (indices.length !== selectedIds.length) return false;
+  for (let i = 1; i < indices.length; i++) {
+    if (indices[i] !== indices[i - 1] + 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Gộp N phân đoạn liền kề được chọn thành 1 phân đoạn duy nhất và đánh lại topic_no.
+ */
+export function mergeAdjacentSegments(segments: Segment[], selectedIds: string[]): Segment[] {
+  if (!areSegmentsAdjacent(segments, selectedIds)) return segments;
+
+  const indices = selectedIds
+    .map((id) => segments.findIndex((s) => s.id === id))
+    .sort((a, b) => a - b);
+
+  const firstIdx = indices[0];
+  const lastIdx = indices[indices.length - 1];
+  const targetSlice = segments.slice(firstIdx, lastIdx + 1);
+  const first = targetSlice[0];
+  const last = targetSlice[targetSlice.length - 1];
+
+  const mergedTopic = targetSlice.map((s) => s.topic).join(" & ");
+  const mergedSlug = slugify(mergedTopic);
+  const sectionPrefix = first.section_no.toString().padStart(2, "0");
+  const sectionFolder = `${sectionPrefix}_${first.section.replace(/\s+/g, "")}`;
+
+  const mergedSeg: Segment = {
+    ...first,
+    id: `${first.id}_merged`,
+    topic: mergedTopic,
+    slug: mergedSlug,
+    end: last.end,
+    end_id: last.end_id,
+    parts: recalculateParts(first.start, last.end, sectionFolder, first.topic_no, mergedSlug),
+  };
+
+  const next = [...segments];
+  next.splice(firstIdx, targetSlice.length, mergedSeg);
+
+  return next.map((seg, idx) => ({
+    ...seg,
+    topic_no: idx + 1,
+  }));
 }
