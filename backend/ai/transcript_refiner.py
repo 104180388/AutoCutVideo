@@ -26,9 +26,10 @@ import urllib.request
 from google import genai
 from google.genai import types
 
-from .models import Sentence, TranscriptOutput
+from .models import LLMOutput, Sentence, TranscriptOutput
 from .prompt_builder import extract_terms_from_outline
 from .config_loader import (
+    atomic_write_text,
     classify_ai_api_error,
     default_ai_config,
     log_ai_api_error,
@@ -161,6 +162,81 @@ def _parse_json_response(
     if not isinstance(parsed, dict):
         raise ValueError(f"LLM {model_name} khong tra ve JSON object")
     return parsed
+
+
+def _extract_usage_tokens(response: Any) -> tuple[int, int, int]:
+    """Trích (prompt_tokens, completion_tokens, total_tokens) từ phản hồi Groq hoặc Gemini."""
+    usage = getattr(response, "usage", None)
+    if isinstance(usage, dict):
+        p_tok = int(usage.get("prompt_tokens") or 0)
+        c_tok = int(usage.get("completion_tokens") or 0)
+        t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
+        return p_tok, c_tok, t_tok
+    if usage is not None:
+        p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+        c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
+        t_tok = int(getattr(usage, "total_tokens", 0) or (p_tok + c_tok))
+        return p_tok, c_tok, t_tok
+
+    meta = getattr(response, "usage_metadata", None)
+    if meta is not None:
+        p_tok = int(getattr(meta, "prompt_token_count", 0) or 0)
+        c_tok = int(getattr(meta, "candidates_token_count", 0) or 0)
+        t_tok = int(getattr(meta, "total_token_count", 0) or (p_tok + c_tok))
+        return p_tok, c_tok, t_tok
+    return 0, 0, 0
+
+
+def _validate_llm_sections(parsed: Dict[str, Any]) -> LLMOutput:
+    """Xác thực cấu trúc sections/topics trả về từ LLM bằng Pydantic LLMOutput."""
+    raw_sections = parsed.get("sections")
+    if not isinstance(raw_sections, list) or not raw_sections:
+        raise ValueError("AI không trả về danh sách sections hợp lệ.")
+    normalized_sections: List[Dict[str, Any]] = []
+    for sec_idx, sec in enumerate(raw_sections, start=1):
+        if not isinstance(sec, dict):
+            raise ValueError(f"Section #{sec_idx} không phải JSON object.")
+        raw_topics = sec.get("topics")
+        if not isinstance(raw_topics, list):
+            raise ValueError(f"Section #{sec_idx} có trường topics không phải danh sách.")
+        norm_topics: List[Dict[str, Any]] = []
+        for top in raw_topics:
+            if not isinstance(top, dict):
+                raise ValueError("Mục topic không phải JSON object.")
+            title = str(top.get("title") or "").strip()
+            slug = str(top.get("slug") or "").strip() or (slugify_vi(title) if title else "")
+            norm_topics.append({
+                "title": title,
+                "slug": slug,
+                "start_id": str(top.get("start_id") or "").strip(),
+                "end_id": str(top.get("end_id") or "").strip(),
+            })
+        normalized_sections.append({
+            "label": str(sec.get("label") or f"Phần {sec_idx}").strip(),
+            "topics": norm_topics,
+        })
+    validated = LLMOutput.model_validate({"sections": normalized_sections})
+    if not any(sec.topics for sec in validated.sections):
+        raise ValueError("AI trả về danh sách sections/topics rỗng.")
+    return validated
+
+
+def _build_timeline_anchors(sentences: List[Sentence], total_duration: float) -> str:
+    """Sinh 1 dòng neo thời gian siêu gọn (mỗi ~5 phút) để LLM ước lượng độ dài chủ đề mà không cần gắn timestamp từng câu."""
+    if total_duration < 120.0 or len(sentences) < 6:
+        return ""
+    step_sec = max(180.0, total_duration / 18.0)
+    anchors: List[str] = [f"{sentences[0].id}={format_duration(sentences[0].start)}"]
+    next_mark = step_sec
+    last_id = sentences[0].id
+    for s in sentences[1:-1]:
+        if s.start >= next_mark:
+            anchors.append(f"{s.id}={format_duration(s.start)}")
+            last_id = s.id
+            next_mark = s.start + step_sec
+    if sentences[-1].id != last_id:
+        anchors.append(f"{sentences[-1].id}={format_duration(sentences[-1].end)}")
+    return "MỐC THỜI GIAN THAM CHIẾU: " + " | ".join(anchors)
 
 
 def _is_model_not_found_error(err: Exception) -> bool:
@@ -362,6 +438,7 @@ class TranscriptRefiner:
         return SimpleNamespace(
             text=content_str,
             candidates=[SimpleNamespace(finish_reason=mapped_reason)],
+            usage=data.get("usage"),
         )
 
     def _call_model(self, model_candidate: str, prompt: str, timeout_ms: Optional[float] = None):
@@ -403,6 +480,42 @@ class TranscriptRefiner:
             exhausted.discard(m)
             exhausted_at.pop(m, None)
 
+    def _record_usage_locked(self, model_candidate: str, response: Any, is_fallback: bool) -> None:
+        metrics = getattr(self, "_metrics", None)
+        if metrics is None:
+            metrics = {
+                "calls": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "fallback_count": 0,
+                "models_used": [],
+            }
+            self._metrics = metrics
+        p_tok, c_tok, t_tok = _extract_usage_tokens(response)
+        metrics["calls"] += 1
+        metrics["prompt_tokens"] += p_tok
+        metrics["completion_tokens"] += c_tok
+        metrics["total_tokens"] += t_tok
+        if is_fallback:
+            metrics["fallback_count"] += 1
+        if model_candidate and model_candidate not in metrics["models_used"]:
+            metrics["models_used"].append(model_candidate)
+
+    def get_metrics_summary(self) -> Dict[str, Any]:
+        """Trả về bản tóm tắt lượt gọi LLM, model đã dùng và số token tiêu thụ trong phiên."""
+        lock = getattr(self, "_lock", None) or nullcontext()
+        with lock:
+            metrics = getattr(self, "_metrics", None) or {}
+            return {
+                "calls": int(metrics.get("calls", 0)),
+                "prompt_tokens": int(metrics.get("prompt_tokens", 0)),
+                "completion_tokens": int(metrics.get("completion_tokens", 0)),
+                "total_tokens": int(metrics.get("total_tokens", 0)),
+                "fallback_count": int(metrics.get("fallback_count", 0)),
+                "models_used": list(metrics.get("models_used", [])),
+            }
+
     def _try_candidate_models(
         self,
         candidates: List[str],
@@ -430,6 +543,7 @@ class TranscriptRefiner:
                         self.model_name = model_candidate
                         exhausted.discard(model_candidate)
                         exhausted_at.pop(model_candidate, None)
+                        self._record_usage_locked(model_candidate, response, is_fallback=(idx > 0))
                     logger.info(f"[{provider}] Model: {model_candidate}")
                     return response, None, had_non_quota_err
                 except Exception as err:
@@ -701,6 +815,7 @@ class TranscriptRefiner:
         batch: List[Sentence],
         terms_hint: str,
         abort_event: threading.Event,
+        prev_context: Optional[List[Sentence]] = None,
     ) -> List[dict]:
         """Hiệu đính 1 lô câu bằng LLM; chờ cooldown nếu toàn bộ model tạm hết quota, fallback cục bộ khi lỗi kéo dài."""
         refine_models = getattr(self, "refine_models_to_try", None)
@@ -710,6 +825,13 @@ class TranscriptRefiner:
 
         batch_data = [{"id": s.id, "text": s.text} for s in batch]
         terms_line = f"\n- {terms_hint}" if terms_hint else ""
+        context_block = ""
+        if prev_context:
+            ctx_text = " ".join(s.text.strip() for s in prev_context[-2:] if s.text and s.text.strip())
+            if ctx_text:
+                context_block = (
+                    f"\nNGỮ CẢNH LIỀN TRƯỚC (chỉ tham khảo mạch câu, KHÔNG xuất lại): {ctx_text[:280]}"
+                )
         compact_input = json.dumps(batch_data, ensure_ascii=False, separators=(",", ":"))
         prompt = (
             "Biên tập bản bóc băng bài giảng tiếng Việt sau và trả về DUY NHẤT JSON:\n"
@@ -719,7 +841,8 @@ class TranscriptRefiner:
             "- Giữ nguyên văn 100% từ ngữ, từ đệm, số liệu, thuật ngữ; KHÔNG tóm tắt hay viết lại văn phong.\n"
             "- Chỉ sửa lỗi chính tả nghe nhầm, chuẩn hóa viết hoa tên riêng/thuật ngữ và thêm dấu kết câu (. ? !)."
             f"{terms_line}\n"
-            f"- Bao phủ liên tục mọi id từ {batch[0].id} đến {batch[-1].id}, không bỏ sót.\n"
+            f"- Bao phủ liên tục mọi id từ {batch[0].id} đến {batch[-1].id}, không bỏ sót."
+            f"{context_block}\n"
             f"INPUT:{compact_input}"
         )
         lock = getattr(self, "_lock", None) or nullcontext()
@@ -759,10 +882,12 @@ class TranscriptRefiner:
             return self._fallback_batch_items(batch)
 
         batch_map = {s.id: s for s in batch}
+        batch_idx_map = {s.id: i for i, s in enumerate(batch)}
         merged_sentences = parsed.get("sentences") or parsed.get("items") or []
 
         extracted_batch_items: List[dict] = []
         covered_ids = set()
+        last_covered_idx = -1
 
         if isinstance(merged_sentences, list) and merged_sentences:
             for it in merged_sentences:
@@ -776,11 +901,15 @@ class TranscriptRefiner:
                 if not txt and "sentences" in it and isinstance(it["sentences"], list):
                     multi_sents = [str(x).strip() for x in it["sentences"] if str(x).strip()]
                     if start_id in batch_map:
+                        s_pos = batch_idx_map[start_id]
+                        if s_pos <= last_covered_idx:
+                            continue
                         orig_s = batch_map[start_id]
                         extracted_batch_items.extend(
                             self._interpolate_sentences(orig_s.start, orig_s.end, multi_sents)
                         )
                         covered_ids.add(start_id)
+                        last_covered_idx = s_pos
                     continue
 
                 if not txt:
@@ -789,6 +918,11 @@ class TranscriptRefiner:
                 s_obj = batch_map.get(start_id)
                 e_obj = batch_map.get(end_id)
                 if s_obj is not None and e_obj is not None:
+                    s_pos = batch_idx_map[start_id]
+                    e_pos = batch_idx_map[end_id]
+                    # Chặn khoảng ID ngược thứ tự hoặc chồng lấn lên câu đã xử lý
+                    if e_pos < s_pos or s_pos <= last_covered_idx:
+                        continue
                     s_start = s_obj.start
                     s_end = e_obj.end
                     if s_end <= s_start:
@@ -802,16 +936,23 @@ class TranscriptRefiner:
                             "end": round(float(s_end), 2),
                             "text": ensure_sentence_casing_and_punctuation(txt)
                         })
-                    in_range = False
-                    for s in batch:
-                        if s.id == start_id:
-                            in_range = True
-                        if in_range:
-                            covered_ids.add(s.id)
-                        if s.id == end_id:
-                            break
+                    for pos in range(s_pos, e_pos + 1):
+                        covered_ids.add(batch[pos].id)
+                    last_covered_idx = e_pos
 
-        # Nếu Gemini xử lý tốt và bao phủ ít nhất 70% số mẩu trong batch
+        # Guardrail chống tóm tắt / bịa lời: từ chối lô nếu độ dài thay đổi quá lệch so với bản gốc
+        orig_covered_chars = sum(len(s.text.strip()) for s in batch if s.id in covered_ids)
+        out_chars = sum(len(str(it.get("text") or "").strip()) for it in extracted_batch_items)
+        if orig_covered_chars >= 60 and (
+            out_chars < orig_covered_chars * 0.55 or out_chars > orig_covered_chars * 1.85
+        ):
+            logger.warning(
+                f"[REFINER lo {b_idx}] Tu choi ket qua do lech do dai bat thuong "
+                f"({out_chars}/{orig_covered_chars} ky tu) -> fallback cuc bo"
+            )
+            return self._fallback_batch_items(batch)
+
+        # Nếu LLM xử lý tốt và bao phủ ít nhất 70% số mẩu trong batch
         if extracted_batch_items and len(covered_ids) >= max(1, int(len(batch) * 0.7)):
             missing_batch = [s for s in batch if s.id not in covered_ids]
             if missing_batch:
@@ -893,12 +1034,22 @@ class TranscriptRefiner:
         if workers <= 1:
             for idx, batch in enumerate(batches):
                 write_progress(idx, batch, idx + 1)
-                batch_results[idx] = self._refine_single_batch(idx + 1, batch, terms_hint, abort_event)
+                prev_ctx = batches[idx - 1][-2:] if (idx > 0 and len(batches[idx - 1]) >= 2) else None
+                batch_results[idx] = self._refine_single_batch(
+                    idx + 1, batch, terms_hint, abort_event, prev_context=prev_ctx
+                )
         else:
             completed_count = 0
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 future_to_idx = {
-                    executor.submit(self._refine_single_batch, idx + 1, batch, terms_hint, abort_event): idx
+                    executor.submit(
+                        self._refine_single_batch,
+                        idx + 1,
+                        batch,
+                        terms_hint,
+                        abort_event,
+                        batches[idx - 1][-2:] if (idx > 0 and len(batches[idx - 1]) >= 2) else None,
+                    ): idx
                     for idx, batch in enumerate(batches)
                 }
                 for future in as_completed(future_to_idx):
@@ -940,97 +1091,60 @@ class TranscriptRefiner:
             gc.collect()
         return transcript
 
-    def segment_transcript(
-        self,
-        transcript: TranscriptOutput,
+    @staticmethod
+    def _build_segment_prompt(
+        video_name: str,
         lesson_name: str,
-        max_part_duration: float = 420.0,
-        force_ai: bool = True,
-        max_retries: Optional[int] = 2
-    ) -> Dict[str, Any]:
-        """Phân tích ngữ nghĩa danh sách câu S0001..Sxxxx và chia thành các phân đoạn chủ đề (SegmentsDTO).
-        Bắt buộc phân đoạn bằng AI: nếu gặp lỗi sẽ kiên trì thử lại (retry loop) cho đến khi AI thành công.
-        """
-        sentences = transcript.sentences
-        total_duration = round(float(transcript.duration or (sentences[-1].end if sentences else 180.0)), 2)
-
-        if not sentences:
-            return {
-                "video": transcript.video,
-                "lesson": lesson_name,
-                "mode": "analyzed",
-                "reviewed": False,
-                "segments": []
-            }
-
-        sentence_map = {s.id: s for s in sentences}
-        raw_topics: List[Dict[str, Any]] = []
-
-        # Tự động chuyển force_ai = False nếu refiner là mock offline (không có models_to_try)
-        if not getattr(self, "models_to_try", None):
-            force_ai = False
-
-        # Đọc toàn bộ câu transcript, tự động nén gọn nếu vượt max_llm_chars trong config.yaml (mặc định 60.000 ký tự)
-        raw_cfg = getattr(default_ai_config, "raw_config", None) or {}
-        max_llm_chars = int(raw_cfg.get("segmentation", {}).get("max_llm_chars", 60000) or 60000)
-        target_transcript_chars = max(8000, max_llm_chars - 3000)
-
-        # Bỏ timestamp khỏi prompt: bước phân đoạn chỉ cần mã câu + lời thoại,
-        # mốc thời gian lấy lại từ Sentence.start/end nên không mất thông tin,
-        # còn prompt ngắn hơn ~25% (ít token, ít RAM chuỗi).
-        formatted_sentences = [
-            f"{s.id}: {s.text}"
-            for s in sentences
-        ]
-        if sum(len(line) + 1 for line in formatted_sentences) > target_transcript_chars:
-            # Bước 1: Rút gọn timestamp mỗi dòng, ưu tiên giữ đủ 100% mã câu S0001..Sxxxx
-            fits_budget = False
-            for char_cap in (140, 100, 75, 55):
-                compact_lines = []
-                for s in sentences:
-                    t = s.text.strip()
-                    if len(t) > char_cap:
-                        t = t[: char_cap - 1].rstrip() + "…"
-                    compact_lines.append(f"{s.id}: {t}")
-                formatted_sentences = compact_lines
-                if sum(len(line) + 1 for line in formatted_sentences) <= target_transcript_chars:
-                    fits_budget = True
-                    break
-
-            # Bước 2 (video rất dài > 1.000 câu): chỉ gắn mốc giây mỗi 5 câu để nhường ngân sách cho nội dung lời thoại
-            if not fits_budget:
-                last_idx = len(sentences) - 1
-                prefixes = [
-                    f"{s.id} [{int(round(s.start))}s]: " if (i % 5 == 0 or i == last_idx) else f"{s.id}: "
-                    for i, s in enumerate(sentences)
-                ]
-                prefix_total = sum(len(p) + 1 for p in prefixes)
-                dynamic_floor = max(12, (target_transcript_chars - prefix_total) // max(1, len(sentences)))
-                for char_cap in (100, 75, 55, 45, 38, 32, 26, 20, dynamic_floor):
-                    sparse_lines = []
-                    for pfx, s in zip(prefixes, sentences):
-                        t = s.text.strip()
-                        if len(t) > char_cap:
-                            t = t[: max(1, char_cap - 1)].rstrip() + "…"
-                        sparse_lines.append(f"{pfx}{t}")
-                    formatted_sentences = sparse_lines
-                    if sum(len(line) + 1 for line in formatted_sentences) <= target_transcript_chars:
-                        break
-
-        first_id = sentences[0].id
-        last_id = sentences[-1].id
-        section_labels = raw_cfg.get("segmentation", {}).get("section_labels") or [
-            "Giới thiệu", "Lý thuyết", "Thực hành ví dụ", "Bài tập", "Hỏi đáp", "Tổng kết"
-        ]
+        window_sentences: List[Sentence],
+        formatted_lines: List[str],
+        window_duration: float,
+        section_labels: List[str],
+        max_part_duration: float,
+        drop_labels: Optional[List[str]] = None,
+        outline_text: Optional[str] = None,
+    ) -> str:
+        first_id = window_sentences[0].id
+        last_id = window_sentences[-1].id
         section_labels_str = ", ".join(f'"{lbl}"' for lbl in section_labels)
 
-        prompt = f"""
-Bạn là chuyên gia phân tích cấu trúc bài giảng video tự động (Semantic Video Segmentation).
-Dưới đây là bản bóc băng (transcript) của video "{transcript.video}" (Chủ đề: "{lesson_name}", thời lượng: {total_duration}s), gồm các câu từ {first_id} đến {last_id}.
+        drop_hint = ""
+        if drop_labels:
+            drop_str = ", ".join(f'"{lbl}"' for lbl in drop_labels)
+            drop_hint = f" Nếu có đoạn lạc đề/nghỉ giải lao rõ rệt, gán nhãn thuộc {drop_str}."
 
+        outline_block = ""
+        if outline_text and outline_text.strip():
+            outline_block = f"\nĐỀ CƯƠNG THAM KHẢO:\n{outline_text.strip()[:1200]}\n"
+
+        anchor_line = _build_timeline_anchors(window_sentences, window_duration)
+        anchor_block = f"\n{anchor_line}\n" if anchor_line else ""
+
+        if max_part_duration and max_part_duration > 0:
+            max_sec = int(round(max_part_duration))
+            max_min = round(max_part_duration / 60.0, 1)
+            max_min_str = str(int(max_min)) if max_min.is_integer() else str(max_min)
+            duration_rule = (
+                f"7. QUY TẮC THỜI LƯỢNG (TỐI ĐA {max_min_str} PHÚT / {max_sec} GIÂY MỖI ĐOẠN VIDEO):\n"
+                f"   Mỗi bài học / chủ đề (topic) KHÔNG ĐƯỢC dài quá {max_min_str} phút ({max_sec} giây). "
+                f"Nếu một chủ đề kiến thức có nội dung dài hơn {max_min_str} phút, BẮT BUỘC phải chia chủ đề đó "
+                "thành nhiều đoạn nhỏ nối tiếp nhau trong cùng section với tiêu đề kèm '(Phần 1)', '(Phần 2)' "
+                f"(ví dụ: 'Khai báo biến (Phần 1)', 'Khai báo biến (Phần 2)'), sao cho mỗi đoạn đều <= {max_sec}s.\n"
+                "   Khung độ dài mục tiêu: ưu tiên mỗi chủ đề khoảng 2–6 phút (hạn chế tách thành nhiều clip nhỏ dưới 90 giây, trừ phần Giới thiệu hoặc Tổng kết)."
+            )
+        else:
+            duration_rule = (
+                "7. QUY TẮC THỜI LƯỢNG (CẮT THEO ĐƠN VỊ KIẾN THỨC — KHÔNG cưỡng chế cắt cứng theo trần thời gian):\n"
+                "   Hãy giữ trọn vẹn mỗi chủ đề kiến thức liền mạch thành một đoạn tự nhiên, chỉ tách khi thực sự chuyển ý/chủ đề mới.\n"
+                "   Khung độ dài mục tiêu: ưu tiên mỗi chủ đề khoảng 2–6 phút (hạn chế tách thành nhiều clip nhỏ dưới 90 giây, trừ phần Giới thiệu hoặc Tổng kết)."
+            )
+
+        return f"""
+Bạn là chuyên gia phân tích cấu trúc bài giảng video tự động (Semantic Video Segmentation).
+Dưới đây là bản bóc băng (transcript) của video "{video_name}" (Chủ đề: "{lesson_name}", thời lượng: {window_duration}s), gồm các câu từ {first_id} đến {last_id}.
+{outline_block}
 NHIỆM VỤ:
 1. Tự động nhận diện chủ đề và thể loại nội dung video (ví dụ: bài giảng lập trình, khóa học kiến thức, talkshow hỏi đáp, thuyết trình chuyên đề...).
-2. Phân tích cấu trúc video thành các phần lớn (sections) phù hợp từ danh sách nhãn: {section_labels_str}. (Ví dụ: phần giải đáp câu hỏi khán giả/sinh viên dùng nhãn "Hỏi đáp").
+2. Phân tích cấu trúc video thành các phần lớn (sections) phù hợp từ danh sách nhãn: {section_labels_str}. (Ví dụ: phần giải đáp câu hỏi khán giả/sinh viên dùng nhãn "Hỏi đáp").{drop_hint}
 3. Trong mỗi phần lớn (section), BẮT BUỘC phân chia chi tiết thành các bài học / chủ đề cụ thể (topics) theo từng đơn vị kiến thức mà người nói giảng dạy (ví dụ đối với lập trình: thiết lập môi trường & lệnh đầu tiên, biến & kiểu dữ liệu, toán tử, rẽ nhánh if-else, vòng lặp for, object, function, array, string, DOM, bất đồng bộ, lưu trữ dữ liệu...). Tuyệt đối không được gộp bài giảng dài thành 1-2 đoạn chung chung.
 
 QUY TẮC BẮT BUỘC:
@@ -1040,9 +1154,7 @@ QUY TẮC BẮT BUỘC:
 4. CẢNH BÁO QUAN TRỌNG VỀ MÃ CÂU: "start_id" và "end_id" BẮT BUỘC phải là mã câu ID thực tế có trong danh sách bên dưới (chỉ từ {first_id} đến {last_id}). TUYỆT ĐỐI KHÔNG lấy số giây thời gian (như 828s hay 1330s) để ghép thành mã câu giả!
 5. RANH GIỚI CẮT SẠCH: Câu dẫn chuyển ý sang chủ đề hoặc câu hỏi mới (ví dụ: "Mình sẽ tới phần hỏi đáp...", "Rồi bên phía bạn X có câu hỏi...", "Bây giờ chúng ta sang...", "Cho nên là mình hy vọng...") PHẢI đặt làm "start_id" của chủ đề MỚI, KHÔNG để dính ở cuối chủ đề cũ. Tuyệt đối không chọn "end_id" là câu nối/mở ý còn bỏ lửng (như "Thì.", "Và.", "Là.", "Đầu tiên là.", "Cho nên là.").
 6. "slug" phải là chuỗi không dấu, cách nhau bằng dấu gạch ngang (ví dụ: "bien-va-khoi-tao", "cau-truc-if-else").
-7. QUY TẮC THỜI LƯỢNG (TỐI ĐA 7 PHÚT / 420 GIÂY MỖI ĐOẠN VIDEO):
-   Mỗi bài học / chủ đề (topic) KHÔNG ĐƯỢC dài quá 7 phút (420 giây). Nếu một chủ đề kiến thức có nội dung dài hơn 7 phút, BẮT BUỘC phải chia chủ đề đó thành nhiều đoạn nhỏ nối tiếp nhau trong cùng section với tiêu đề kèm '(Phần 1)', '(Phần 2)' (ví dụ: 'Khai báo biến (Phần 1)', 'Khai báo biến (Phần 2)'), sao cho mỗi đoạn đều có thời lượng không vượt quá 7 phút (<= 420s).
-   Khung độ dài mục tiêu: ưu tiên mỗi chủ đề khoảng 2–6 phút (hạn chế tách thành nhiều clip nhỏ dưới 90 giây, trừ phần Giới thiệu hoặc Tổng kết).
+{duration_rule}
 8. Chỉ trả về JSON thuần túy theo đúng cấu trúc sections và topics sau (thay mọi placeholder <ID_...> bằng mã câu thật trong danh sách):
 
 {{
@@ -1088,12 +1200,19 @@ QUY TẮC BẮT BUỘC:
     }}
   ]
 }}
-
+{anchor_block}
 DANH SÁCH CÂU TRANSCRIPT:
-{chr(10).join(formatted_sentences)}
+{chr(10).join(formatted_lines)}
 """
 
-        # Vòng lặp kiên trì gọi AI phân đoạn (Retry loop cho đến khi AI thành công)
+    def _call_segment_llm_with_retries(
+        self,
+        prompt: str,
+        force_ai: bool,
+        max_retries: Optional[int],
+        write_llm_raw: bool = True,
+    ) -> tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Gọi LLM phân đoạn kèm retry, xác thực Pydantic LLMOutput và tùy chọn lưu cache/llm_raw.json."""
         attempt = 0
         while True:
             attempt += 1
@@ -1103,53 +1222,49 @@ DANH SÁCH CÂU TRANSCRIPT:
                 parsed = _parse_json_response(response, getattr(self, "model_name", "unknown"))
                 response = None  # chuỗi JSON lớn, giải phóng ngay sau khi parse
 
-                # Hỗ trợ cấu trúc sections -> topics (Đặc tả B4 llm_raw.json)
                 used_model = getattr(self, "model_name", None) or (
                     self.models_to_try[0] if getattr(self, "models_to_try", None) else "unknown"
                 )
-                if isinstance(parsed, dict) and "sections" in parsed and isinstance(parsed["sections"], list):
-                    try:
-                        llm_raw_path = PROJECT_ROOT / "cache" / "llm_raw.json"
-                        llm_raw_path.parent.mkdir(parents=True, exist_ok=True)
-                        llm_raw_payload = {"model": used_model, **parsed}
-                        with open(llm_raw_path, "w", encoding="utf-8") as f_raw:
-                            json.dump(llm_raw_payload, f_raw, ensure_ascii=False, indent=2)
-                    except Exception as raw_err:
-                        logger.warning(f"[SEGMENTER] Loi ghi llm_raw.json: {summarize_error(raw_err)}")
+                if isinstance(parsed, dict) and "sections" in parsed:
+                    validated = _validate_llm_sections(parsed)
+                    if write_llm_raw:
+                        try:
+                            llm_raw_path = PROJECT_ROOT / "cache" / "llm_raw.json"
+                            llm_raw_payload = {"model": used_model, **parsed}
+                            atomic_write_text(
+                                llm_raw_path,
+                                json.dumps(llm_raw_payload, ensure_ascii=False, indent=2),
+                            )
+                        except Exception as raw_err:
+                            logger.warning(f"[SEGMENTER] Loi ghi llm_raw.json: {summarize_error(raw_err)}")
 
-                    raw_topics = []
-                    for sec_idx, sec in enumerate(parsed["sections"], start=1):
-                        sec_label = str(sec.get("label", f"Phần {sec_idx}")).strip()
-                        sec_slug = slugify_vi(sec_label)
-                        for top_idx, top in enumerate(sec.get("topics", []), start=1):
+                    raw_topics: List[Dict[str, Any]] = []
+                    for sec_idx, sec in enumerate(validated.sections, start=1):
+                        sec_slug = slugify_vi(sec.label)
+                        for top_idx, top in enumerate(sec.topics, start=1):
                             raw_topics.append({
                                 "section_no": sec_idx,
                                 "section": f"{sec_idx:02d}_{sec_slug}",
                                 "topic_no": top_idx,
-                                "topic": str(top.get("title", f"Chủ đề {top_idx}")).strip(),
-                                "slug": str(top.get("slug") or slugify_vi(top.get("title", ""))).strip(),
-                                "start_id": str(top.get("start_id", "")),
-                                "end_id": str(top.get("end_id", ""))
+                                "topic": top.title,
+                                "slug": top.slug or slugify_vi(top.title),
+                                "start_id": top.start_id,
+                                "end_id": top.end_id,
                             })
-                    if raw_topics:
-                        logger.info(f"[SEGMENTER] {used_model}: {len(parsed['sections'])} phan, {len(raw_topics)} muc (lan #{attempt})")
-                        break
-                    else:
-                        raise ValueError("AI trả về danh sách sections/topics rỗng.")
+                    logger.info(f"[SEGMENTER] {used_model}: {len(validated.sections)} phan, {len(raw_topics)} muc (lan #{attempt})")
+                    return raw_topics, parsed
                 else:
-                    candidate_segs = parsed.get("segments", [])
+                    candidate_segs = parsed.get("segments", []) if isinstance(parsed, dict) else []
                     if isinstance(candidate_segs, list) and len(candidate_segs) >= 2:
-                        raw_topics = candidate_segs
-                        logger.info(f"[SEGMENTER] {used_model}: {len(raw_topics)} phan doan (lan #{attempt})")
-                        break
-                    else:
-                        raise ValueError("AI không trả về cấu trúc sections hoặc segments hợp lệ.")
+                        logger.info(f"[SEGMENTER] {used_model}: {len(candidate_segs)} phan doan (lan #{attempt})")
+                        return candidate_segs, parsed
+                    raise ValueError("AI không trả về cấu trúc sections hoặc segments hợp lệ.")
 
             except Exception as e:
                 log_ai_api_error(logger, f"SEGMENTER #{attempt}", getattr(self, "model_name", "unknown"), e, is_fatal=False)
                 if not force_ai:
                     logger.warning("[SEGMENTER] Fallback cuc bo (force_ai=False)")
-                    break
+                    return [], None
                 if max_retries is not None and attempt >= max_retries:
                     logger.error(f"[SEGMENTER] That bai sau {attempt} lan: {summarize_error(e)}")
                     raise RuntimeError(f"Bắt buộc phân đoạn bằng AI nhưng AI gặp lỗi sau {attempt} lần thử: {e}")
@@ -1161,6 +1276,183 @@ DANH SÁCH CÂU TRANSCRIPT:
 
                 print(f"\n[AI Segmenter] Loi ({summarize_error(e)}). Doi {wait_sec}s thu lai lan {attempt + 1}...")
                 time.sleep(wait_sec)
+
+    @staticmethod
+    def _split_sentence_windows(sentences: List[Sentence], max_window_chars: int) -> List[List[Sentence]]:
+        """Chia transcript dài thành các cửa sổ câu liền kề nằm gọn trong giới hạn ký tự mà không cắt cụt lời thoại."""
+        windows: List[List[Sentence]] = []
+        current: List[Sentence] = []
+        curr_chars = 0
+        for s in sentences:
+            line_len = len(s.id) + 2 + len(s.text) + 1
+            if current and (curr_chars + line_len > max_window_chars):
+                windows.append(current)
+                current = [s]
+                curr_chars = line_len
+            else:
+                current.append(s)
+                curr_chars += line_len
+        if current:
+            windows.append(current)
+        return windows
+
+    def segment_transcript(
+        self,
+        transcript: TranscriptOutput,
+        lesson_name: str,
+        max_part_duration: float = 420.0,
+        force_ai: bool = True,
+        max_retries: Optional[int] = 2,
+        outline_text: Optional[str] = None,
+        enable_windowed: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Phân tích ngữ nghĩa danh sách câu S0001..Sxxxx và chia thành các phân đoạn chủ đề (SegmentsDTO).
+        Bắt buộc phân đoạn bằng AI: nếu gặp lỗi sẽ kiên trì thử lại (retry loop) cho đến khi AI thành công.
+        """
+        sentences = transcript.sentences
+        total_duration = round(float(transcript.duration or (sentences[-1].end if sentences else 180.0)), 2)
+
+        if not sentences:
+            return {
+                "video": transcript.video,
+                "lesson": lesson_name,
+                "mode": "analyzed",
+                "reviewed": False,
+                "segments": []
+            }
+
+        sentence_map = {s.id: s for s in sentences}
+        raw_topics: List[Dict[str, Any]] = []
+
+        # Tự động chuyển force_ai = False nếu refiner là mock offline (không có models_to_try)
+        if not getattr(self, "models_to_try", None):
+            force_ai = False
+
+        # Đọc toàn bộ câu transcript, tự động nén gọn hoặc chia cửa sổ nếu vượt max_llm_chars trong config.yaml (mặc định 60.000 ký tự)
+        raw_cfg = getattr(default_ai_config, "raw_config", None) or {}
+        seg_cfg = raw_cfg.get("segmentation", {}) or {}
+        max_llm_chars = int(seg_cfg.get("max_llm_chars", 60000) or 60000)
+        target_transcript_chars = max(8000, max_llm_chars - 3400)
+        section_labels = seg_cfg.get("section_labels") or [
+            "Giới thiệu", "Lý thuyết", "Thực hành ví dụ", "Bài tập", "Hỏi đáp", "Tổng kết"
+        ]
+        drop_labels = seg_cfg.get("drop_labels") or []
+        effective_outline = outline_text if outline_text is not None else str((raw_cfg.get("outline") or {}).get("text") or "").strip()
+        use_windowed = (
+            bool(enable_windowed)
+            if enable_windowed is not None
+            else bool(seg_cfg.get("windowed_long_video", False))
+        )
+
+        # Bỏ timestamp khỏi prompt: bước phân đoạn chỉ cần mã câu + lời thoại,
+        # mốc thời gian lấy lại từ Sentence.start/end nên không mất thông tin,
+        # còn prompt ngắn hơn ~25% (ít token, ít RAM chuỗi).
+        formatted_sentences = [
+            f"{s.id}: {s.text}"
+            for s in sentences
+        ]
+        total_formatted_chars = sum(len(line) + 1 for line in formatted_sentences)
+
+        prompt: Optional[str] = None
+        if use_windowed and total_formatted_chars > target_transcript_chars:
+            # Chế độ chia cửa sổ cho video dài: giữ nguyên 100% lời thoại trong từng cửa sổ rồi ghép liền mạch
+            win_budget = max(4000, int(target_transcript_chars * 0.72))
+            windows = self._split_sentence_windows(sentences, max_window_chars=win_budget)
+            merged_sections_raw: List[Dict[str, Any]] = []
+            sec_counter = 0
+            for w_idx, win_sents in enumerate(windows, start=1):
+                win_lines = [f"{s.id}: {s.text}" for s in win_sents]
+                win_dur = round(max(1.0, win_sents[-1].end - win_sents[0].start), 2)
+                win_prompt = self._build_segment_prompt(
+                    video_name=transcript.video,
+                    lesson_name=f"{lesson_name} (Cửa sổ {w_idx}/{len(windows)})",
+                    window_sentences=win_sents,
+                    formatted_lines=win_lines,
+                    window_duration=win_dur,
+                    section_labels=section_labels,
+                    max_part_duration=max_part_duration,
+                    drop_labels=drop_labels,
+                    outline_text=effective_outline,
+                )
+                win_topics, win_parsed = self._call_segment_llm_with_retries(
+                    win_prompt,
+                    force_ai=force_ai,
+                    max_retries=max_retries,
+                    write_llm_raw=False,
+                )
+                if not win_topics:
+                    raw_topics = []
+                    break
+                for wt in win_topics:
+                    sec_counter += 1
+                    wt_copy = dict(wt)
+                    wt_copy["section_no"] = sec_counter
+                    raw_topics.append(wt_copy)
+                if isinstance(win_parsed, dict) and isinstance(win_parsed.get("sections"), list):
+                    merged_sections_raw.extend(win_parsed["sections"])
+            if raw_topics and merged_sections_raw:
+                try:
+                    used_model = getattr(self, "model_name", "unknown")
+                    llm_raw_path = PROJECT_ROOT / "cache" / "llm_raw.json"
+                    atomic_write_text(
+                        llm_raw_path,
+                        json.dumps({"model": used_model, "sections": merged_sections_raw}, ensure_ascii=False, indent=2),
+                    )
+                except Exception as raw_err:
+                    logger.warning(f"[SEGMENTER] Loi ghi llm_raw.json: {summarize_error(raw_err)}")
+        else:
+            if total_formatted_chars > target_transcript_chars:
+                # Bước 1: Rút gọn độ dài mỗi dòng, ưu tiên giữ đủ 100% mã câu S0001..Sxxxx
+                fits_budget = False
+                for char_cap in (140, 100, 75, 55):
+                    compact_lines = []
+                    for s in sentences:
+                        t = s.text.strip()
+                        if len(t) > char_cap:
+                            t = t[: char_cap - 1].rstrip() + "…"
+                        compact_lines.append(f"{s.id}: {t}")
+                    formatted_sentences = compact_lines
+                    if sum(len(line) + 1 for line in formatted_sentences) <= target_transcript_chars:
+                        fits_budget = True
+                        break
+
+                # Bước 2 (video rất dài > 1.000 câu): chỉ gắn mốc giây mỗi 5 câu để nhường ngân sách cho nội dung lời thoại
+                if not fits_budget:
+                    last_idx = len(sentences) - 1
+                    prefixes = [
+                        f"{s.id} [{int(round(s.start))}s]: " if (i % 5 == 0 or i == last_idx) else f"{s.id}: "
+                        for i, s in enumerate(sentences)
+                    ]
+                    prefix_total = sum(len(p) + 1 for p in prefixes)
+                    dynamic_floor = max(12, (target_transcript_chars - prefix_total) // max(1, len(sentences)))
+                    for char_cap in (100, 75, 55, 45, 38, 32, 26, 20, dynamic_floor):
+                        sparse_lines = []
+                        for pfx, s in zip(prefixes, sentences):
+                            t = s.text.strip()
+                            if len(t) > char_cap:
+                                t = t[: max(1, char_cap - 1)].rstrip() + "…"
+                            sparse_lines.append(f"{pfx}{t}")
+                        formatted_sentences = sparse_lines
+                        if sum(len(line) + 1 for line in formatted_sentences) <= target_transcript_chars:
+                            break
+
+            prompt = self._build_segment_prompt(
+                video_name=transcript.video,
+                lesson_name=lesson_name,
+                window_sentences=sentences,
+                formatted_lines=formatted_sentences,
+                window_duration=total_duration,
+                section_labels=section_labels,
+                max_part_duration=max_part_duration,
+                drop_labels=drop_labels,
+                outline_text=effective_outline,
+            )
+            raw_topics, _ = self._call_segment_llm_with_retries(
+                prompt,
+                force_ai=force_ai,
+                max_retries=max_retries,
+                write_llm_raw=True,
+            )
 
         # 2. Nếu force_ai=False và Gemini không khả dụng: mới dùng fallback chia đều từ câu thật
         # Đã gọi AI xong: nhả chuỗi prompt lớn và danh sách dòng đã format

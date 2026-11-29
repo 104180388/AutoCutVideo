@@ -9,14 +9,29 @@ import re
 from typing import List, Optional
 
 
-# Kho từ điển thuật ngữ CNTT / Lập trình / Web3 thông dụng trong các bài giảng
-DEFAULT_TECH_VOCABULARY = [
-    "blockchain", "Web3", "tech stack", "roadmap", "Ethereum", "Solana",
-    "Polkadot", "Sui", "Ton", "Solidity", "DefiLlama", "Total Value Locked", "TVL",
-    "on-chain", "smart contract", "DApp", "hacker house", "hackathon", "airdrop",
-    "developer", "Superteam", "OpenGov", "VBI Academy", "hệ sinh thái", "ngôn ngữ lập trình",
-    "thị trường", "biến", "hàm", "vòng lặp for", "while", "do while", "thuật toán"
+# Kho từ điển thuật ngữ lập trình / CNTT phổ quát (không bias sang domain hẹp)
+CORE_PROGRAMMING_VOCABULARY = [
+    "ngôn ngữ lập trình", "biến", "hàm", "vòng lặp for", "while", "do while",
+    "thuật toán", "tech stack", "roadmap", "developer", "hệ sinh thái",
+    "JavaScript", "Python", "HTML", "CSS", "API", "JSON", "SQL", "Git", "Docker",
+    "Node.js", "React", "Spring Boot", "database", "framework", "backend", "frontend",
 ]
+
+# Kho từ điển chuyên biệt Web3 / Blockchain — chỉ nạp khi đề cương hoặc domain có liên quan
+WEB3_VOCABULARY = [
+    "blockchain", "Web3", "Ethereum", "Solana", "Polkadot", "Sui", "Ton",
+    "Solidity", "DefiLlama", "Total Value Locked", "TVL", "on-chain",
+    "smart contract", "DApp", "hacker house", "hackathon", "airdrop",
+    "Superteam", "OpenGov", "VBI Academy",
+]
+
+_WEB3_TRIGGER_RE = re.compile(
+    r"\b(?:web3|blockchain|crypto|solidity|solana|ethereum|polkadot|smart\s*contract|dapp|on-chain|defi|tvl|airdrop|tokenomics)\b",
+    re.IGNORECASE,
+)
+
+# Giữ alias tương thích cho caller cũ
+DEFAULT_TECH_VOCABULARY = CORE_PROGRAMMING_VOCABULARY
 
 
 def extract_terms_from_outline(outline_text: str) -> List[str]:
@@ -61,19 +76,26 @@ def extract_terms_from_outline(outline_text: str) -> List[str]:
 
 def build_initial_prompt(
     outline_text: Optional[str] = None,
-    prefix: str = "Bài giảng lập trình:"
+    prefix: str = "Bài giảng lập trình:",
+    domain: Optional[str] = None,
 ) -> str:
     """Tạo chuỗi initial_prompt hoàn chỉnh đưa vào Whisper transcribe.
 
-    Tự động kết hợp thuật ngữ đề cương với kho thuật ngữ CNTT / Web3 phổ biến.
+    Tự động kết hợp thuật ngữ đề cương với kho thuật ngữ CNTT phổ quát;
+    chỉ bổ sung từ điển Web3/Blockchain khi nội dung đề cương hoặc domain có liên quan.
     """
     user_terms = extract_terms_from_outline(outline_text) if outline_text else []
+
+    use_web3 = (domain or "").strip().lower() in ("web3", "blockchain") or bool(
+        outline_text and _WEB3_TRIGGER_RE.search(outline_text)
+    )
+    domain_vocab = (WEB3_VOCABULARY + CORE_PROGRAMMING_VOCABULARY) if use_web3 else CORE_PROGRAMMING_VOCABULARY
 
     # Kết hợp từ khóa người dùng cung cấp và từ điển chuẩn
     combined_terms: List[str] = []
     seen = set()
 
-    for t in user_terms + DEFAULT_TECH_VOCABULARY:
+    for t in user_terms + domain_vocab:
         t_clean = t.strip()
         t_norm = t_clean.lower()
         if t_norm and t_norm not in seen:

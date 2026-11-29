@@ -18,7 +18,7 @@ from google.genai import types
 
 from .models import Sentence, TranscriptOutput
 from .prompt_builder import extract_terms_from_outline
-from .config_loader import default_ai_config, log_ai_api_error
+from .config_loader import atomic_write_text, default_ai_config, log_ai_api_error
 from .post_processor import post_process_sentence, merge_fragmented_segments, sanitize_transcript_stem
 from .whisper_service import compute_file_sha256
 
@@ -278,9 +278,7 @@ LƯU Ý QUAN TRỌNG:
             )
 
             # Lưu vào cache file (P04)
-            cache_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(cache_file, "w", encoding="utf-8") as f:
-                f.write(transcript_output.model_dump_json(indent=2, exclude_none=True))
+            atomic_write_text(cache_file, transcript_output.model_dump_json(indent=2, exclude_none=True))
             logger.info(f"Da luu transcript vao cache: {cache_file}")
 
             # Lưu vào file đầu ra chỉ định nếu có
@@ -289,9 +287,7 @@ LƯU Ý QUAN TRỌNG:
                 if out_p.parent.name == "transcripts":
                     clean_stem = sanitize_transcript_stem(out_p.name.replace("_transcript.json", "").replace(".json", ""))
                     out_p = out_p.parent / f"{clean_stem}_transcript.json"
-                out_p.parent.mkdir(parents=True, exist_ok=True)
-                with open(out_p, "w", encoding="utf-8") as f:
-                    f.write(transcript_output.model_dump_json(indent=2, exclude_none=True))
+                atomic_write_text(out_p, transcript_output.model_dump_json(indent=2, exclude_none=True))
                 logger.info(f"Đã xuất tệp transcript: {out_p}")
 
             return transcript_output

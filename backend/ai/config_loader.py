@@ -4,9 +4,10 @@
 import logging
 import os
 import re
+import tempfile
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, Union
 import yaml
 from dotenv import load_dotenv
 
@@ -131,8 +132,11 @@ _API_ERROR_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?<![\w.])(?:429|413|402)(?![\w.])|resource_exhausted|quota|rate_limit|rate limit"
             r"|too many requests|insufficient_quota|insufficient_balance|insufficient balance"
-            r"|insufficient_credit|insufficient credit|context_length|context length|max_tokens"
+            r"|insufficient_credit|insufficient credit|context_length|context length"
             r"|payload too large|token limit|token quota|het token"
+            r"|tokens?\s+(?:per\s+minute|limit|quota|exceeded|exhausted)"
+            r"|max[_ ]?tokens?\s+(?:exceeded|limit|reached)"
+            r"|exceed(?:ed|s)?\s+(?:the\s+)?(?:max\w*\s+)?tokens?"
         ),
     ),
     (
@@ -144,11 +148,6 @@ _API_ERROR_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
         ),
     ),
     (
-        "TOKEN_OR_QUOTA_EXHAUSTED",
-        "Het token/quota",
-        re.compile(r"\btokens?\b"),
-    ),
-    (
         "API_UNREACHABLE",
         "Loi ket noi/model",
         re.compile(
@@ -157,6 +156,34 @@ _API_ERROR_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
         ),
     ),
 )
+
+
+def atomic_write_text(path: Union[str, Path], content: str, encoding: str = "utf-8") -> Path:
+    """Ghi tệp an toàn (atomic): ghi vào file tạm cùng thư mục rồi os.replace để tránh hỏng JSON khi bị kill giữa chừng."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=str(target.parent),
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = tmp_file.name
+            tmp_file.write(content)
+            tmp_file.flush()
+        os.replace(tmp_path, target)
+        tmp_path = None
+        return target
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def classify_ai_api_error(err: Exception) -> Tuple[str, str]:
