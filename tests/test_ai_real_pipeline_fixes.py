@@ -234,7 +234,7 @@ def test_refine_transcript_splits_overmerged_multi_sentence_item():
 
 
 def test_model_priority_matches_week2_branch(monkeypatch):
-    """Kiểm tra: 3 model Groq (20B chau chuốt, 120B phân đoạn, Qwen dự phòng) làm chính và chuỗi Gemini (flash-lite đầu) dự phòng."""
+    """Spec mới: bỏ hoàn toàn 2 model openai/gpt-oss-* của Groq; ưu tiên Google Gemini (flash-lite đầu) và giữ Qwen Groq làm dự phòng cuối."""
     import backend.ai.config_loader as config_mod
     import backend.ai.transcript_refiner as refiner_mod
 
@@ -246,19 +246,17 @@ def test_model_priority_matches_week2_branch(monkeypatch):
         "gemini-flash-latest",
         "gemini-pro-latest",
     ]
-    expected_refine_order = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b", *expected_gemini]
-    expected_segment_order = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", *expected_gemini]
+    expected_order = [*expected_gemini, "qwen/qwen3.8-27b"]
 
-    monkeypatch.delenv("GROQ_REFINE_MODEL", raising=False)
-    monkeypatch.delenv("GROQ_SEGMENT_MODEL", raising=False)
+    monkeypatch.delenv("GROQ_FALLBACK_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     fresh_cfg = config_mod.AIConfig(config_dict={})
-    assert fresh_cfg.groq_refine_model == "openai/gpt-oss-20b"
-    assert fresh_cfg.groq_segment_model == "openai/gpt-oss-120b"
+    assert fresh_cfg.groq_fallback_model == "qwen/qwen3.8-27b"
     assert fresh_cfg.gemini_model == "gemini-3.5-flash-lite"
+    assert not hasattr(fresh_cfg, "groq_refine_model")
+    assert not hasattr(fresh_cfg, "groq_segment_model")
 
-    monkeypatch.setattr(refiner_mod.default_ai_config, "groq_refine_model", fresh_cfg.groq_refine_model)
-    monkeypatch.setattr(refiner_mod.default_ai_config, "groq_segment_model", fresh_cfg.groq_segment_model)
+    monkeypatch.setattr(refiner_mod.default_ai_config, "groq_fallback_model", fresh_cfg.groq_fallback_model, raising=False)
     monkeypatch.setattr(refiner_mod.default_ai_config, "gemini_model", fresh_cfg.gemini_model)
     monkeypatch.setattr(refiner_mod.default_ai_config, "segment_llm_api_key", "", raising=False)
     monkeypatch.setattr(refiner_mod.default_ai_config, "segment_llm_api_url", "", raising=False)
@@ -266,11 +264,12 @@ def test_model_priority_matches_week2_branch(monkeypatch):
     monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: object())
 
     refiner = TranscriptRefiner(api_key="fake-test-key", groq_api_key="gsk_fake_test")
-    assert refiner_mod.FALLBACK_MODELS == expected_refine_order
-    assert refiner.refine_models_to_try == expected_refine_order
-    assert refiner.segment_models_to_try == expected_segment_order
-    assert refiner.models_to_try == expected_refine_order
-    assert refiner.model_name == "openai/gpt-oss-20b"
+    assert refiner_mod.FALLBACK_MODELS == expected_order
+    assert refiner.refine_models_to_try == expected_order
+    assert refiner.segment_models_to_try == expected_order
+    assert refiner.models_to_try == expected_order
+    assert refiner.model_name == "gemini-3.5-flash-lite"
+    assert all("gpt-oss" not in m for m in refiner.refine_models_to_try + refiner.segment_models_to_try)
 
 
 def test_generate_with_fallback_skips_404_not_found_models_for_rest_of_session():

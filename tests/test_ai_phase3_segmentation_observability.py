@@ -323,7 +323,7 @@ def test_refiner_tracks_token_usage_metrics_from_groq_and_gemini_and_logs_cli_su
     assert summary["prompt_tokens"] == 120
     assert summary["completion_tokens"] == 35
     assert summary["total_tokens"] == 155
-    assert "openai/gpt-oss-20b" in summary["models_used"]
+    assert "qwen/qwen3.8-27b" in summary["models_used"]
 
     # 2. Test Gemini usage_metadata tracking
     class FakeGeminiModels:

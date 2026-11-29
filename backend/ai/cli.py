@@ -26,20 +26,20 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 try:
-    from .config_loader import atomic_write_text, summarize_error
+    from .config_loader import atomic_write_text, resolve_work_dir, summarize_error
     from .gemini_transcriber import GeminiTranscriber
     from .post_processor import post_process_transcript, sanitize_transcript_stem
     from .models import Sentence, TranscriptOutput
     from .whisper_service import format_duration
 except (ImportError, ValueError):
-    from config_loader import atomic_write_text, summarize_error
+    from config_loader import atomic_write_text, resolve_work_dir, summarize_error
     from gemini_transcriber import GeminiTranscriber
     from post_processor import post_process_transcript, sanitize_transcript_stem
     from models import Sentence, TranscriptOutput
     from whisper_service import format_duration
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = resolve_work_dir()
 TRANSCRIPTS_DIR = PROJECT_ROOT / "transcripts"
 
 # Đuôi tệp được coi là "nguồn media" để bóc băng.
@@ -536,8 +536,8 @@ def _find_matching_transcript_or_video(
                     release_after_use=not keep_model,
                 )
 
-            # Bước 3: Dùng Groq LLM (openai/gpt-oss-20b chau chuốt, dự phòng gpt-oss-120b / Gemini) sửa lại câu từ và xuất file transcript
-            print("[2/4] Đang dùng AI LLM (Groq GPT-OSS 20B / 120B, Gemini dự phòng) sửa chính tả, chuẩn hóa thuật ngữ & tách câu đơn...")
+            # Bước 3: Dùng Google Gemini LLM (dự phòng cuối Groq Qwen) sửa lại câu từ và xuất file transcript
+            print("[2/4] Đang dùng AI LLM (Google Gemini chính, Groq Qwen dự phòng) sửa chính tả, chuẩn hóa thuật ngữ & tách câu đơn...")
             try:
                 from .transcript_refiner import TranscriptRefiner
                 try:

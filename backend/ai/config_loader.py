@@ -15,6 +15,17 @@ from dotenv import load_dotenv
 load_dotenv(override=True)
 
 
+def resolve_work_dir() -> Path:
+    """Trả về thư mục làm việc cho cache/transcripts/segments/output (mặc định là thư mục gốc dự án).
+
+    Đặt biến môi trường AUTOCUT_WORK_DIR để cô lập toàn bộ dữ liệu sinh ra (dùng cho E2E sandbox).
+    """
+    override = (os.getenv("AUTOCUT_WORK_DIR") or "").strip()
+    if override:
+        return Path(override).resolve()
+    return Path(__file__).resolve().parent.parent.parent
+
+
 def load_yaml_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     """Tải file config.yaml của dự án."""
     if not config_path:
@@ -82,21 +93,7 @@ class AIConfig:
             or "https://api.groq.com/openai/v1/audio/transcriptions"
         )
 
-        # Groq Cloud LLM (2 model chính: chau chuốt & phân đoạn) & Gemini (dự phòng)
-        self.groq_api_key: str = (
-            os.getenv("GROQ_API_KEY")
-            or os.getenv("WHISPER_API_KEY")
-            or transcript_cfg.get("api_key")
-            or ""
-        )
-        self.groq_refine_model: str = os.getenv("GROQ_REFINE_MODEL", "openai/gpt-oss-20b")
-        self.groq_segment_model: str = os.getenv("GROQ_SEGMENT_MODEL", "openai/gpt-oss-120b")
-        self.groq_api_url: str = os.getenv(
-            "GROQ_API_URL",
-            "https://api.groq.com/openai/v1/chat/completions",
-        )
-
-        # Gemini API Key & Model (dự phòng khi Groq gặp giới hạn hoặc lỗi)
+        # Google Gemini (Model LLM chính cho chau chuốt câu từ & phân đoạn)
         self.gemini_api_key: str = (
             os.getenv("GEMINI_API_KEY")
             or os.getenv("LLM_API_KEY")
@@ -104,14 +101,27 @@ class AIConfig:
         )
         self.gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
+        # Groq Cloud (Whisper STT chính + Qwen làm LLM dự phòng cuối khi Gemini hết quota; không dùng openai/gpt-oss)
+        self.groq_api_key: str = (
+            os.getenv("GROQ_API_KEY")
+            or os.getenv("WHISPER_API_KEY")
+            or transcript_cfg.get("api_key")
+            or ""
+        )
+        self.groq_fallback_model: str = (os.getenv("GROQ_FALLBACK_MODEL") or "qwen/qwen3.8-27b").strip()
+        self.groq_api_url: str = os.getenv(
+            "GROQ_API_URL",
+            "https://api.groq.com/openai/v1/chat/completions",
+        )
+
         # Tùy chọn: Endpoint OpenAI-compatible riêng cho bước Phân đoạn (Segmenter)
         # Chỉ kích hoạt khi cấu hình đủ cả 3 biến; không ảnh hưởng bước Chau chuốt (Refiner).
         self.segment_llm_api_key: str = (os.getenv("SEGMENT_LLM_API_KEY") or "").strip()
         self.segment_llm_api_url: str = (os.getenv("SEGMENT_LLM_API_URL") or "").strip()
         self.segment_llm_model: str = (os.getenv("SEGMENT_LLM_MODEL") or "").strip()
 
-        # Thư mục cache, output và segments duy nhất tại thư mục gốc AutoCut
-        project_root = Path(__file__).resolve().parent.parent.parent
+        # Thư mục cache, output và segments (mặc định tại thư mục gốc AutoCut, hỗ trợ cô lập qua AUTOCUT_WORK_DIR)
+        project_root = resolve_work_dir()
         self.cache_dir: str = os.getenv("CACHE_DIR", str(project_root / "cache"))
         self.output_dir: str = os.getenv("OUTPUT_DIR", str(project_root / "output"))
         self.segments_dir: str = os.getenv("SEGMENTS_DIR", str(project_root / "segments"))

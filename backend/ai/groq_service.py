@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List
 
 from .models import TranscriptOutput, Sentence
-from .config_loader import atomic_write_text, default_ai_config, log_ai_api_error
+from .config_loader import atomic_write_text, default_ai_config, log_ai_api_error, resolve_work_dir
 from .post_processor import (
     clean_hallucination_and_artifacts,
     correct_domain_terminology,
@@ -26,7 +26,7 @@ from .prompt_builder import build_initial_prompt
 
 logger = logging.getLogger("AutoCut.AI.Groq")
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = resolve_work_dir()
 CACHE_DIR = PROJECT_ROOT / "cache"
 TRANSCRIPTS_DIR = PROJECT_ROOT / "transcripts"
 DEFAULT_GROQ_WHISPER_URL = "https://api.groq.com/openai/v1/audio/transcriptions"

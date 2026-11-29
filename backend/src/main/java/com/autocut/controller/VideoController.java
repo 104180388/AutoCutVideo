@@ -254,7 +254,7 @@ public class VideoController {
                 publicUrl = r2Service.uploadFile(tempFile, r2Key);
                 log.info("Đã upload video lên Cloudflare R2 thành công: {}", publicUrl);
             } catch (Exception ex) {
-                log.warn("Cloudflare R2 chưa kích hoạt ({}), sử dụng luồng phát cục bộ tại uploads/", ex.getMessage());
+                log.warn("Cloudflare R2 chua kich hoat ({}), su dung luong phat cuc bo tai uploads/", ex.getMessage());
                 publicUrl = "http://localhost:8080/api/video/stream/" + hash;
             }
 
@@ -401,7 +401,7 @@ public class VideoController {
                         List.of(new Sentence("S0001", 0.0, 60.0, "Nội dung bóc băng của video " + originalFilename + "."))
                 );
                 objectMapper.writerWithDefaultPrettyPrinter().writeValue(transcriptPath.toFile(), initialDto);
-                log.info("Đã khởi tạo file transcript ban đầu cho video mới tại: {}", transcriptPath.toAbsolutePath());
+                log.info("Da khoi tao file transcript ban dau cho video moi tai: {}", transcriptPath.toAbsolutePath());
             }
         } catch (IOException ioEx) {
             log.error("Không thể tạo file transcript tại {}: {}", transcriptPath, ioEx.getMessage());
@@ -782,7 +782,7 @@ public class VideoController {
 
 
 
-            log.info("Đang kích hoạt module Python AI cho video '{}' (lesson: '{}')...", videoName, lessonName);
+            log.info("Dang kich hoat module Python AI cho video '{}' (lesson: '{}')...", videoName, lessonName);
 
             ProcessBuilder pb = new ProcessBuilder(command);
 

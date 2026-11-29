@@ -1,0 +1,279 @@
+{
+  "video" : "YTSave.to_YouTube_Media_NEgDBzHg9_c_Tự-học-lập-trình-Javascript-cơ-bản-chỉ-trong-1-giờ-Vũ-Nguyễn-Coder_001_1080p.mp4",
+  "lesson" : "YTSave.to_YouTube_Media_NEgDBzHg9_c_Tự-học-lập-trình-Javascript-cơ-bản-chỉ-trong-1-giờ-Vũ-Nguyễn-Coder_001_1080p",
+  "mode" : "analyzed",
+  "reviewed" : false,
+  "segments" : [ {
+    "id" : "seg_ai_01",
+    "section_no" : 1,
+    "section" : "01_gioi-thieu",
+    "topic_no" : 1,
+    "topic" : "Tổng quan và mục lục bài giảng",
+    "slug" : "tong-quan-va-muc-luc",
+    "start_id" : "S0001",
+    "end_id" : "S0016",
+    "start" : 0.0,
+    "end" : 113.6,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 0.0,
+      "end" : 113.6,
+      "file" : "01_tong-quan-va-muc-luc.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_02",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 2,
+    "topic" : "Thiết lập môi trường & Lệnh đầu tiên",
+    "slug" : "moi-truong-va-lenh-dau-tien",
+    "start_id" : "S0017",
+    "end_id" : "S0053",
+    "start" : 113.6,
+    "end" : 274.46,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 113.6,
+      "end" : 274.46,
+      "file" : "01_moi-truong-va-lenh-dau-tien.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_03",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 3,
+    "topic" : "Khai báo và khởi tạo biến",
+    "slug" : "bien-va-khoi-tao",
+    "start_id" : "S0054",
+    "end_id" : "S0074",
+    "start" : 274.46,
+    "end" : 355.72,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 274.46,
+      "end" : 355.72,
+      "file" : "02_bien-va-khoi-tao.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_04",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 4,
+    "topic" : "Các kiểu dữ liệu cơ bản",
+    "slug" : "cac-kieu-du-lieu-co-ban",
+    "start_id" : "S0075",
+    "end_id" : "S0097",
+    "start" : 355.72,
+    "end" : 454.74,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 355.72,
+      "end" : 454.74,
+      "file" : "03_cac-kieu-du-lieu-co-ban.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_05",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 5,
+    "topic" : "Luồng dữ liệu vào ra",
+    "slug" : "luong-du-lieu-vao-ra",
+    "start_id" : "S0098",
+    "end_id" : "S0140",
+    "start" : 454.74,
+    "end" : 612.95,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 454.74,
+      "end" : 612.95,
+      "file" : "04_luong-du-lieu-vao-ra.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_06",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 6,
+    "topic" : "Phép toán và toán tử",
+    "slug" : "phep-toan-va-toan-tu",
+    "start_id" : "S0141",
+    "end_id" : "S0204",
+    "start" : 612.95,
+    "end" : 818.94,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 612.95,
+      "end" : 818.94,
+      "file" : "05_phep-toan-va-toan-tu.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_07",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 7,
+    "topic" : "Cấu trúc rẽ nhánh if-else",
+    "slug" : "cau-truc-re-nhanh-if-else",
+    "start_id" : "S0205",
+    "end_id" : "S0262",
+    "start" : 818.94,
+    "end" : 1093.86,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 818.94,
+      "end" : 1093.86,
+      "file" : "06_cau-truc-re-nhanh-if-else.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_08",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 8,
+    "topic" : "Cấu trúc lặp for",
+    "slug" : "cau-truc-lap-for",
+    "start_id" : "S0263",
+    "end_id" : "S0321",
+    "start" : 1093.86,
+    "end" : 1324.86,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 1093.86,
+      "end" : 1324.86,
+      "file" : "07_cau-truc-lap-for.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_09",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 9,
+    "topic" : "Kiểu dữ liệu Object",
+    "slug" : "kieu-du-lieu-object",
+    "start_id" : "S0322",
+    "end_id" : "S0351",
+    "start" : 1324.86,
+    "end" : 1503.25,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 1324.86,
+      "end" : 1503.25,
+      "file" : "08_kieu-du-lieu-object.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_10",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 10,
+    "topic" : "Kiểu dữ liệu Function",
+    "slug" : "kieu-du-lieu-function",
+    "start_id" : "S0352",
+    "end_id" : "S0453",
+    "start" : 1503.25,
+    "end" : 1990.96,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 1503.25,
+      "end" : 1990.96,
+      "file" : "09_kieu-du-lieu-function.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_11",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 11,
+    "topic" : "Kiểu dữ liệu Array",
+    "slug" : "kieu-du-lieu-array",
+    "start_id" : "S0454",
+    "end_id" : "S0509",
+    "start" : 1990.96,
+    "end" : 2232.49,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 1990.96,
+      "end" : 2232.49,
+      "file" : "10_kieu-du-lieu-array.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_12",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 12,
+    "topic" : "Kiểu dữ liệu String và cơ chế tự động chuyển đổi kiểu",
+    "slug" : "kieu-du-lieu-string-va-co-che-chuyen-doi",
+    "start_id" : "S0510",
+    "end_id" : "S0548",
+    "start" : 2232.49,
+    "end" : 2401.34,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 2232.49,
+      "end" : 2401.34,
+      "file" : "11_kieu-du-lieu-string-va-co-che-chuyen-doi.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_13",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 13,
+    "topic" : "Cơ chế DOM kết nối HTML và Javascript",
+    "slug" : "co-che-dom-ket-noi-html-va-javascript",
+    "start_id" : "S0549",
+    "end_id" : "S0644",
+    "start" : 2401.34,
+    "end" : 2881.84,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 2401.34,
+      "end" : 2881.84,
+      "file" : "12_co-che-dom-ket-noi-html-va-javascript.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_14",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 14,
+    "topic" : "Lập trình bất đồng bộ Asynchronous",
+    "slug" : "lap-trinh-bat-dong-bo-asynchronous",
+    "start_id" : "S0645",
+    "end_id" : "S0704",
+    "start" : 2881.84,
+    "end" : 3176.22,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 2881.84,
+      "end" : 3176.22,
+      "file" : "13_lap-trinh-bat-dong-bo-asynchronous.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_15",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 15,
+    "topic" : "Lưu trữ dữ liệu Data Storage",
+    "slug" : "luu-tru-du-lieu-data-storage",
+    "start_id" : "S0705",
+    "end_id" : "S0757",
+    "start" : 3176.22,
+    "end" : 3392.15,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 3176.22,
+      "end" : 3392.15,
+      "file" : "14_luu-tru-du-lieu-data-storage.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_16",
+    "section_no" : 3,
+    "section" : "03_tong-ket",
+    "topic_no" : 16,
+    "topic" : "Tổng kết và định hướng học tập",
+    "slug" : "tong-ket-va-dinh-huong-hoc-tap",
+    "start_id" : "S0758",
+    "end_id" : "S0763",
+    "start" : 3392.15,
+    "end" : 3427.57,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 3392.15,
+      "end" : 3427.57,
+      "file" : "01_tong-ket-va-dinh-huong-hoc-tap.mp4"
+    } ]
+  } ]
+}

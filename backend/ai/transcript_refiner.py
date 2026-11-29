@@ -1,10 +1,10 @@
-"""Module hiệu đính, tách câu đơn & phân đoạn ngữ nghĩa bài giảng bằng LLM (Groq Cloud 2 model chính, Google Gemini dự phòng).
+"""Module hiệu đính, tách câu đơn & phân đoạn ngữ nghĩa bài giảng bằng LLM (Google Gemini chính, Groq Qwen dự phòng cuối).
 
 Nhiệm vụ trong Pipeline:
 1. Tiếp nhận kết quả bóc băng từ Whisper (đã có mốc thời gian start, end).
-2. Dùng Groq LLM (mặc định `openai/gpt-oss-20b` chau chuốt câu từ, dự phòng `openai/gpt-oss-120b` & Google Gemini) sửa lỗi chính tả tiếng Việt, chuẩn hóa thuật ngữ chuyên ngành và tách các đoạn dài thành từng câu đơn.
+2. Dùng Google Gemini LLM (dự phòng cuối Groq Qwen khi Gemini hết quota) sửa lỗi chính tả tiếng Việt, chuẩn hóa thuật ngữ chuyên ngành và tách các đoạn dài thành từng câu đơn.
 3. Nội suy mốc thời gian [start, end] tương ứng cho từng câu đơn và đánh lại mã định danh tuần tự S0001, S0002...
-4. Dùng Groq LLM (mặc định `openai/gpt-oss-120b` phân đoạn, dự phòng `openai/gpt-oss-20b` & Google Gemini) chia bài giảng thành các chương/chủ đề (SegmentsDTO) phục vụ Backend Spring Boot & Frontend Studio.
+4. Dùng SEGMENT_LLM tùy chọn (nếu cấu hình) → Google Gemini → Groq Qwen dự phòng cuối chia bài giảng thành các chương/chủ đề (SegmentsDTO) phục vụ Backend Spring Boot & Frontend Studio.
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -33,6 +33,7 @@ from .config_loader import (
     classify_ai_api_error,
     default_ai_config,
     log_ai_api_error,
+    resolve_work_dir,
     summarize_error,
 )
 from .post_processor import (
@@ -42,17 +43,14 @@ from .post_processor import (
 from .whisper_service import format_duration, build_progress_bar
 
 logger = logging.getLogger("AutoCut.AI.Refiner")
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = resolve_work_dir()
 
-DEFAULT_GROQ_REFINE_MODEL = "openai/gpt-oss-20b"
-DEFAULT_GROQ_SEGMENT_MODEL = "openai/gpt-oss-120b"
-DEFAULT_GROQ_EXTRA_MODEL = "qwen/qwen3.8-27b"
+DEFAULT_GROQ_FALLBACK_MODEL = "qwen/qwen3.8-27b"
+DEFAULT_GROQ_EXTRA_MODEL = DEFAULT_GROQ_FALLBACK_MODEL
 DEFAULT_GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 GROQ_FALLBACK_MODELS = [
-    DEFAULT_GROQ_REFINE_MODEL,
-    DEFAULT_GROQ_SEGMENT_MODEL,
-    DEFAULT_GROQ_EXTRA_MODEL,
+    DEFAULT_GROQ_FALLBACK_MODEL,
 ]
 
 GEMINI_FALLBACK_MODELS = [
@@ -65,8 +63,8 @@ GEMINI_FALLBACK_MODELS = [
 ]
 
 FALLBACK_MODELS = [
-    *GROQ_FALLBACK_MODELS,
     *GEMINI_FALLBACK_MODELS,
+    *GROQ_FALLBACK_MODELS,
 ]
 
 # Timeout 60s cho bước phân đoạn dài, 120s cho Segmenter suy luận sâu tùy chọn, 20s cho các lô chau chuốt nhỏ
@@ -245,7 +243,7 @@ def _is_model_not_found_error(err: Exception) -> bool:
 
 
 class TranscriptRefiner:
-    """Bộ hiệu đính, tách câu đơn và phân đoạn chủ đề (Groq 2 model chính: 20B chau chuốt / 120B phân đoạn, Gemini dự phòng)."""
+    """Bộ hiệu đính, tách câu đơn và phân đoạn chủ đề (Google Gemini chính, SEGMENT_LLM tùy chọn cho phân đoạn, Groq Qwen dự phòng cuối)."""
 
     def __init__(
         self,
@@ -294,8 +292,7 @@ class TranscriptRefiner:
             logger.error("[GEMINI-API_KEY_ERROR] Thieu GROQ_API_KEY va GEMINI_API_KEY trong .env")
             raise ValueError("Không tìm thấy GROQ_API_KEY hoặc GEMINI_API_KEY trong .env hoặc cấu hình!")
 
-        groq_refine = refine_model or getattr(default_ai_config, "groq_refine_model", DEFAULT_GROQ_REFINE_MODEL)
-        groq_segment = segment_model or getattr(default_ai_config, "groq_segment_model", DEFAULT_GROQ_SEGMENT_MODEL)
+        groq_fallback = getattr(default_ai_config, "groq_fallback_model", DEFAULT_GROQ_FALLBACK_MODEL) or DEFAULT_GROQ_FALLBACK_MODEL
         gemini_primary = getattr(default_ai_config, "gemini_model", "gemini-3.5-flash-lite")
 
         gemini_models: List[str] = []
@@ -307,13 +304,17 @@ class TranscriptRefiner:
         if model_name:
             refine_order.append(model_name)
             segment_order.append(model_name)
+        if refine_model:
+            refine_order.append(refine_model)
         if has_custom_segment_llm:
             segment_order.append(self.segment_llm_model)
-        if self.groq_api_key:
-            refine_order.extend([m for m in (groq_refine, groq_segment, DEFAULT_GROQ_EXTRA_MODEL) if m])
-            segment_order.extend([m for m in (groq_segment, groq_refine, DEFAULT_GROQ_EXTRA_MODEL) if m])
+        if segment_model:
+            segment_order.append(segment_model)
         refine_order.extend(gemini_models)
         segment_order.extend(gemini_models)
+        if self.groq_api_key and groq_fallback:
+            refine_order.append(groq_fallback)
+            segment_order.append(groq_fallback)
 
         self.refine_models_to_try = list(dict.fromkeys(refine_order))
         self.segment_models_to_try = list(dict.fromkeys(segment_order))
@@ -442,7 +443,7 @@ class TranscriptRefiner:
         )
 
     def _call_model(self, model_candidate: str, prompt: str, timeout_ms: Optional[float] = None):
-        """Điều phối gọi Segmenter tùy chọn, Groq Cloud (3 model chính/dự phòng) hoặc Gemini SDK (dự phòng)."""
+        """Điều phối gọi Segmenter tùy chọn, Google Gemini SDK (chính) hoặc Groq Cloud (dự phòng cuối)."""
         effective_timeout_ms = float(timeout_ms) if timeout_ms is not None else REFINER_HTTP_TIMEOUT_MS
         if self._is_custom_segment_model(model_candidate):
             seg_timeout_sec = max(effective_timeout_ms, CUSTOM_SEGMENT_HTTP_TIMEOUT_MS) / 1000.0
@@ -526,7 +527,7 @@ class TranscriptRefiner:
         unavailable: Set[str],
         timeout_ms: Optional[float] = None,
     ):
-        """Thử lần lượt danh sách model ứng viên (Groq chính -> Gemini dự phòng)."""
+        """Thử lần lượt danh sách model ứng viên (Google Gemini chính -> Groq Qwen dự phòng cuối)."""
         last_err = None
         had_non_quota_err = False
         for idx, model_candidate in enumerate(candidates):
@@ -607,7 +608,7 @@ class TranscriptRefiner:
         models_override: Optional[List[str]] = None,
         timeout_ms: Optional[float] = None,
     ):
-        """Gọi LLM API (Groq chính, Gemini dự phòng): bỏ qua 404 suốt phiên, tạm cooldown 60s cho 429/413/503/504."""
+        """Gọi LLM API (Google Gemini chính, Groq Qwen dự phòng cuối): bỏ qua 404 suốt phiên, tạm cooldown 60s cho 429/413/503/504."""
         lock = getattr(self, "_lock", None) or nullcontext()
         with lock:
             exhausted = getattr(self, "exhausted_models", None)

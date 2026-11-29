@@ -1,4 +1,4 @@
-"""Unit tests (TDD) for Groq dual-model LLM pipeline (refine: gpt-oss-20b, segment: gpt-oss-120b) with Gemini fallback."""
+"""Unit tests (TDD) for LLM fallback pipeline: Gemini primary (refine & segment), optional SEGMENT_LLM, and Qwen Groq final fallback (openai/gpt-oss-* removed per updated spec)."""
 
 import io
 import json
@@ -36,8 +36,7 @@ class _FakeHTTPResponse:
 @pytest.fixture(autouse=True)
 def _isolate_default_ai_config(monkeypatch):
     """Đảm bảo unit test không phụ thuộc vào .env cục bộ trên máy lập trình viên."""
-    monkeypatch.setattr(refiner_mod.default_ai_config, "groq_refine_model", "openai/gpt-oss-20b", raising=False)
-    monkeypatch.setattr(refiner_mod.default_ai_config, "groq_segment_model", "openai/gpt-oss-120b", raising=False)
+    monkeypatch.setattr(refiner_mod.default_ai_config, "groq_fallback_model", "qwen/qwen3.8-27b", raising=False)
     monkeypatch.setattr(
         refiner_mod.default_ai_config,
         "groq_api_url",
@@ -51,21 +50,21 @@ def _isolate_default_ai_config(monkeypatch):
 
 
 def test_config_defaults_groq_dual_models_and_removes_openrouter(monkeypatch):
-    """AIConfig mặc định dùng 2 model Groq (gpt-oss-20b refine, gpt-oss-120b segment) và không còn thuộc tính OpenRouter."""
+    """Spec mới: AIConfig ưu tiên Gemini chính, chỉ giữ Qwen Groq dự phòng cuối (bỏ openai/gpt-oss-* và OpenRouter)."""
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("WHISPER_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_REFINE_MODEL", raising=False)
-    monkeypatch.delenv("GROQ_SEGMENT_MODEL", raising=False)
+    monkeypatch.delenv("GROQ_FALLBACK_MODEL", raising=False)
     monkeypatch.delenv("GROQ_API_URL", raising=False)
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
 
     monkeypatch.setenv("GROQ_API_KEY", "gsk_from_groq_env")
     cfg = config_mod.AIConfig(config_dict={})
     assert cfg.groq_api_key == "gsk_from_groq_env"
-    assert cfg.groq_refine_model == "openai/gpt-oss-20b"
-    assert cfg.groq_segment_model == "openai/gpt-oss-120b"
+    assert cfg.groq_fallback_model == "qwen/qwen3.8-27b"
     assert cfg.groq_api_url == "https://api.groq.com/openai/v1/chat/completions"
     assert cfg.gemini_model == "gemini-3.5-flash-lite"
+    assert not hasattr(cfg, "groq_refine_model")
+    assert not hasattr(cfg, "groq_segment_model")
     assert not hasattr(cfg, "openrouter_api_key")
     assert not hasattr(cfg, "openrouter_model")
     assert not hasattr(cfg, "openrouter_api_url")
@@ -78,7 +77,7 @@ def test_config_defaults_groq_dual_models_and_removes_openrouter(monkeypatch):
 
 
 def test_refiner_builds_distinct_groq_priority_lists_for_refine_and_segment(monkeypatch):
-    """Chau chuốt ưu tiên 20B -> 120B -> Qwen -> Gemini (flash-lite đầu); phân đoạn ưu tiên 120B -> 20B -> Qwen -> Gemini."""
+    """Spec mới: Chau chuốt & phân đoạn ưu tiên chuỗi Gemini (flash-lite đầu) rồi Qwen Groq dự phòng cuối, bỏ openai/gpt-oss-*."""
     monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: object())
 
     refiner = TranscriptRefiner(
@@ -94,20 +93,20 @@ def test_refiner_builds_distinct_groq_priority_lists_for_refine_and_segment(monk
         "gemini-flash-latest",
         "gemini-pro-latest",
     ]
-    assert refiner.refine_models_to_try == ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b", *expected_gemini]
-    assert refiner.segment_models_to_try == ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", *expected_gemini]
+    assert refiner.refine_models_to_try == [*expected_gemini, "qwen/qwen3.8-27b"]
+    assert refiner.segment_models_to_try == [*expected_gemini, "qwen/qwen3.8-27b"]
     assert refiner.models_to_try == refiner.refine_models_to_try
-    assert refiner.model_name == "openai/gpt-oss-20b"
+    assert refiner.model_name == "gemini-3.5-flash-lite"
 
 
 def test_refiner_works_with_only_groq_key_without_gemini(monkeypatch):
-    """Có thể khởi tạo và chạy chỉ với GROQ_API_KEY mà không bắt buộc phải có GEMINI_API_KEY."""
+    """Spec mới: Nếu chỉ có GROQ_API_KEY (không có GEMINI_API_KEY), chạy dự phòng bằng qwen/qwen3.8-27b (không dùng openai/gpt-oss-*)."""
     monkeypatch.setattr(refiner_mod.default_ai_config, "gemini_api_key", "")
     monkeypatch.setattr(refiner_mod.default_ai_config, "groq_api_key", "gsk_only", raising=False)
 
     refiner = TranscriptRefiner()
-    assert refiner.refine_models_to_try == ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
-    assert refiner.segment_models_to_try == ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+    assert refiner.refine_models_to_try == ["qwen/qwen3.8-27b"]
+    assert refiner.segment_models_to_try == ["qwen/qwen3.8-27b"]
     assert refiner.client is None
 
 
@@ -131,7 +130,7 @@ def test_refiner_falls_back_to_gemini_list_when_groq_key_missing(monkeypatch):
 
 
 def test_groq_dual_models_use_20b_for_refine_and_120b_for_segment(monkeypatch, caplog):
-    """Trên cùng 1 TranscriptRefiner: refine_transcript gọi gpt-oss-20b, segment_transcript gọi gpt-oss-120b qua Groq."""
+    """Spec mới: Khi chỉ có Groq key (dự phòng), refine và segment đều gọi qwen/qwen3.8-27b với User-Agent hợp lệ và log ASCII."""
     caplog.set_level(logging.INFO)
     captured_requests = []
 
@@ -204,51 +203,49 @@ def test_groq_dual_models_use_20b_for_refine_and_120b_for_segment(monkeypatch, c
     assert all(r["url"] == "https://api.groq.com/openai/v1/chat/completions" for r in captured_requests)
     assert all(r["auth"] == "Bearer gsk_test_dual" for r in captured_requests)
     assert all(bool(r["ua"]) for r in captured_requests), "Groq request phải gửi User-Agent tránh Cloudflare 403"
-    assert captured_requests[0]["body"]["model"] == "openai/gpt-oss-20b"
-    assert captured_requests[1]["body"]["model"] == "openai/gpt-oss-120b"
+    assert captured_requests[0]["body"]["model"] == "qwen/qwen3.8-27b"
+    assert captured_requests[1]["body"]["model"] == "qwen/qwen3.8-27b"
 
     log_messages = [rec.getMessage() for rec in caplog.records]
     assert all(msg.isascii() for msg in log_messages), f"Log khong duoc co dau: {log_messages}"
-    assert any("[GROQ]" in msg and "openai/gpt-oss-20b" in msg for msg in log_messages)
-    assert any("[GROQ]" in msg and "openai/gpt-oss-120b" in msg for msg in log_messages)
+    assert any("[GROQ]" in msg and "qwen/qwen3.8-27b" in msg for msg in log_messages)
 
 
 def test_groq_segment_413_falls_back_to_other_groq_then_gemini(monkeypatch):
-    """Khi phân đoạn video dài gặp 413 (vượt 8K TPM) ở cả 2 model Groq, tự rơi về Gemini dự phòng."""
+    """Spec mới: Khi toàn bộ chuỗi Gemini gặp 429/413 ở bước phân đoạn, tự rơi về Qwen Groq dự phòng cuối."""
     call_trace = []
 
-    def failing_413_urlopen(req, timeout=None):
-        body = json.loads(req.data.decode("utf-8"))
-        call_trace.append(("groq", body["model"]))
-        raise urllib.error.HTTPError(
-            url=req.full_url,
-            code=413,
-            msg="Payload Too Large",
-            hdrs={},
-            fp=io.BytesIO(b'{"error": {"message": "Request too large for model: Limit 8000, Requested 15000"}}'),
-        )
-
-    class FakeGeminiModels:
+    class FailingGeminiModels:
         def generate_content(self, model, contents, config):
             call_trace.append(("gemini", model))
-            class Resp:
-                text = json.dumps({
-                    "sections": [
-                        {
-                            "label": "Lý thuyết",
-                            "topics": [
-                                {"title": "Bài 1", "slug": "bai-1", "start_id": "S0001", "end_id": "S0002"}
-                            ],
-                        }
-                    ]
-                })
-            return Resp()
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: Quota exceeded for Gemini")
 
-    class FakeGeminiClient:
-        models = FakeGeminiModels()
+    class FailingGeminiClient:
+        models = FailingGeminiModels()
 
-    monkeypatch.setattr(urllib.request, "urlopen", failing_413_urlopen)
-    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: FakeGeminiClient())
+    def fallback_groq_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        call_trace.append(("groq", body["model"]))
+        return _FakeHTTPResponse({
+            "choices": [{
+                "message": {
+                    "content": json.dumps({
+                        "sections": [
+                            {
+                                "label": "Lý thuyết",
+                                "topics": [
+                                    {"title": "Bài 1", "slug": "bai-1", "start_id": "S0001", "end_id": "S0002"}
+                                ],
+                            }
+                        ]
+                    })
+                },
+                "finish_reason": "stop",
+            }]
+        })
+
+    monkeypatch.setattr(urllib.request, "urlopen", fallback_groq_urlopen)
+    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: FailingGeminiClient())
 
     refiner = TranscriptRefiner(api_key="fake-gemini-key", groq_api_key="gsk_test")
     transcript = TranscriptOutput(
@@ -261,52 +258,35 @@ def test_groq_segment_413_falls_back_to_other_groq_then_gemini(monkeypatch):
     )
     seg = refiner.segment_transcript(transcript, lesson_name="Long", force_ai=True, max_retries=1)
     assert len(seg["segments"]) >= 1
-    assert call_trace == [
-        ("groq", "openai/gpt-oss-120b"),
-        ("groq", "openai/gpt-oss-20b"),
-        ("groq", "qwen/qwen3.8-27b"),
-        ("gemini", "gemini-3.5-flash-lite"),
-    ]
-    assert "openai/gpt-oss-120b" in refiner.exhausted_models
-    assert "openai/gpt-oss-20b" in refiner.exhausted_models
-    assert "qwen/qwen3.8-27b" in refiner.exhausted_models
+    assert call_trace[-1] == ("groq", "qwen/qwen3.8-27b")
+    assert all(prov == "gemini" for prov, _ in call_trace[:-1])
+    assert "gemini-3.5-flash-lite" in refiner.exhausted_models
+    assert "qwen/qwen3.8-27b" not in refiner.exhausted_models
 
 
 def test_groq_refine_429_falls_back_to_120b_before_gemini(monkeypatch):
-    """Khi gpt-oss-20b bị 429 ở bước chau chuốt, tự chuyển sang gpt-oss-120b trước khi đụng Gemini."""
+    """Spec mới: Khi gemini-3.5-flash-lite bị 429 ở bước chau chuốt, tự chuyển sang model Gemini tiếp theo trước khi đụng Groq Qwen."""
     call_trace = []
 
-    def fake_urlopen(req, timeout=None):
-        body = json.loads(req.data.decode("utf-8"))
-        call_trace.append(("groq", body["model"]))
-        if body["model"] == "openai/gpt-oss-20b":
-            raise urllib.error.HTTPError(
-                url=req.full_url,
-                code=429,
-                msg="Too Many Requests",
-                hdrs={},
-                fp=io.BytesIO(b'{"error": {"message": "Rate limit reached for tokens"}}'),
-            )
-        return _FakeHTTPResponse({
-            "choices": [{
-                "message": {
-                    "content": json.dumps({
-                        "sentences": [{"start_id": "S0001", "end_id": "S0001", "text": "Câu đã sửa."}]
-                    })
-                },
-                "finish_reason": "stop",
-            }]
-        })
-
-    class NeverCalledGeminiModels:
+    class FallbackGeminiModels:
         def generate_content(self, model, contents, config):
-            raise AssertionError("Không được gọi Gemini khi model Groq còn lại vẫn thành công")
+            call_trace.append(("gemini", model))
+            if model == "gemini-3.5-flash-lite":
+                raise RuntimeError("429 RESOURCE_EXHAUSTED: Rate limit reached for tokens")
+            class Resp:
+                text = json.dumps({
+                    "sentences": [{"start_id": "S0001", "end_id": "S0001", "text": "Câu đã sửa."}]
+                })
+            return Resp()
 
-    class NeverCalledGeminiClient:
-        models = NeverCalledGeminiModels()
+    class FallbackGeminiClient:
+        models = FallbackGeminiModels()
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: NeverCalledGeminiClient())
+    def never_called_groq(req, timeout=None):
+        raise AssertionError("Không được gọi Groq Qwen khi model Gemini dự phòng vẫn thành công")
+
+    monkeypatch.setattr(urllib.request, "urlopen", never_called_groq)
+    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: FallbackGeminiClient())
 
     refiner = TranscriptRefiner(api_key="fake-gemini-key", groq_api_key="gsk_test")
     tr = TranscriptOutput(
@@ -316,50 +296,44 @@ def test_groq_refine_429_falls_back_to_120b_before_gemini(monkeypatch):
     )
     refined = refiner.refine_transcript(tr)
     assert [s.text for s in refined.sentences] == ["Câu đã sửa."]
-    assert call_trace == [("groq", "openai/gpt-oss-20b"), ("groq", "openai/gpt-oss-120b")]
+    assert call_trace == [("gemini", "gemini-3.5-flash-lite"), ("gemini", "gemini-3.8-flash")]
 
 
 def test_groq_invalid_key_skips_all_groq_models_and_falls_back_to_gemini(monkeypatch):
-    """Nếu GROQ_API_KEY trả về 401, bỏ qua tất cả model Groq suốt phiên và chuyển thẳng sang Gemini."""
+    """Spec mới: Nếu GEMINI_API_KEY trả về 401, bỏ qua toàn bộ model Gemini suốt phiên và chuyển thẳng sang Qwen Groq."""
     call_trace = []
 
-    def bad_key_urlopen(req, timeout=None):
-        body = json.loads(req.data.decode("utf-8"))
-        call_trace.append(("groq", body["model"]))
-        raise urllib.error.HTTPError(
-            url=req.full_url,
-            code=401,
-            msg="Unauthorized",
-            hdrs={},
-            fp=io.BytesIO(b'{"error": {"message": "Invalid API Key"}}'),
-        )
-
-    class FakeGeminiModels:
+    class BadKeyGeminiModels:
         def generate_content(self, model, contents, config):
             call_trace.append(("gemini", model))
-            class Resp:
-                text = '{"sections": []}'
-            return Resp()
+            raise RuntimeError("401 UNAUTHENTICATED: Invalid API Key")
 
-    class FakeGeminiClient:
-        models = FakeGeminiModels()
+    class BadKeyGeminiClient:
+        models = BadKeyGeminiModels()
 
-    monkeypatch.setattr(urllib.request, "urlopen", bad_key_urlopen)
-    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: FakeGeminiClient())
+    def ok_groq_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        call_trace.append(("groq", body["model"]))
+        return _FakeHTTPResponse({
+            "choices": [{"message": {"content": '{"sections": []}'}, "finish_reason": "stop"}]
+        })
 
-    refiner = TranscriptRefiner(api_key="fake-gemini-key", groq_api_key="gsk_bad")
+    monkeypatch.setattr(urllib.request, "urlopen", ok_groq_urlopen)
+    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: BadKeyGeminiClient())
+
+    refiner = TranscriptRefiner(api_key="bad-gemini-key", groq_api_key="gsk_ok")
     resp = refiner._generate_with_fallback("prompt 1")
     assert resp is not None
-    assert call_trace == [("groq", "openai/gpt-oss-20b"), ("gemini", "gemini-3.5-flash-lite")]
-    assert "openai/gpt-oss-20b" in refiner._unavailable_models
-    assert "openai/gpt-oss-120b" in refiner._unavailable_models
-    assert "qwen/qwen3.8-27b" in refiner._unavailable_models
+    assert call_trace == [("gemini", "gemini-3.5-flash-lite"), ("groq", "qwen/qwen3.8-27b")]
+    assert "gemini-3.5-flash-lite" in refiner._unavailable_models
+    assert "gemini-3.8-flash" in refiner._unavailable_models
+    assert "qwen/qwen3.8-27b" not in refiner._unavailable_models
 
-    # Lần sau bỏ qua toàn bộ Groq trong suốt phiên
+    # Lần sau bỏ qua toàn bộ Gemini trong suốt phiên, đi thẳng Qwen Groq
     call_trace.clear()
     resp2 = refiner._generate_with_fallback("prompt 2")
     assert resp2 is not None
-    assert call_trace == [("gemini", "gemini-3.5-flash-lite")]
+    assert call_trace == [("groq", "qwen/qwen3.8-27b")]
 
 
 def test_groq_retries_without_response_format_on_400(monkeypatch):
@@ -584,46 +558,41 @@ def test_503_and_504_models_enter_cooldown_and_skip_redundant_retry_when_fallbac
 
 
 def test_refine_uses_fast_20s_timeout_while_segment_keeps_60s_timeout(monkeypatch):
-    """Bước chau chuốt lô nhỏ dùng timeout ngắn (<=25s) tránh kẹt 504; bước phân đoạn giữ timeout >=60s."""
+    """Bước chau chuốt lô nhỏ dùng timeout ngắn (<=25s) tránh kẹt 504; bước phân đoạn giữ timeout >=60s (cả Gemini chính lẫn Groq Qwen fallback)."""
     groq_timeouts = []
     gemini_timeouts = []
 
-    def fake_urlopen(req, timeout=None):
-        body = json.loads(req.data.decode("utf-8"))
-        groq_timeouts.append((body["model"], timeout))
-        raise urllib.error.HTTPError(
-            url=req.full_url,
-            code=429,
-            msg="Too Many Requests",
-            hdrs={},
-            fp=io.BytesIO(b'{"error": {"message": "Rate limit reached for tokens"}}'),
-        )
-
-    class SpyGeminiModels:
+    class Spy429GeminiModels:
         def generate_content(self, model, contents, config):
             http_opts = getattr(config, "http_options", None)
             t_ms = getattr(http_opts, "timeout", None) if http_opts is not None else None
             gemini_timeouts.append((model, t_ms))
-            if "Semantic Video Segmentation" in contents:
-                class SegResp:
-                    text = json.dumps({
-                        "sections": [{
-                            "label": "Mở đầu",
-                            "topics": [{"title": "Bài 1", "slug": "bai-1", "start_id": "S0001", "end_id": "S0002"}],
-                        }]
-                    })
-                return SegResp()
-            class RefResp:
-                text = json.dumps({
-                    "sentences": [
-                        {"start_id": "S0001", "end_id": "S0001", "text": "Câu một."},
-                        {"start_id": "S0002", "end_id": "S0002", "text": "Câu hai."},
-                    ]
-                })
-            return RefResp()
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: Rate limit reached for tokens")
 
     class SpyGeminiClient:
-        models = SpyGeminiModels()
+        models = Spy429GeminiModels()
+
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        groq_timeouts.append((body["model"], timeout))
+        prompt = body["messages"][0]["content"]
+        if "Semantic Video Segmentation" in prompt:
+            content = json.dumps({
+                "sections": [{
+                    "label": "Mở đầu",
+                    "topics": [{"title": "Bài 1", "slug": "bai-1", "start_id": "S0001", "end_id": "S0002"}],
+                }]
+            })
+        else:
+            content = json.dumps({
+                "sentences": [
+                    {"start_id": "S0001", "end_id": "S0001", "text": "Câu một."},
+                    {"start_id": "S0002", "end_id": "S0002", "text": "Câu hai."},
+                ]
+            })
+        return _FakeHTTPResponse({
+            "choices": [{"message": {"content": content}, "finish_reason": "stop"}]
+        })
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: SpyGeminiClient())
@@ -638,19 +607,19 @@ def test_refine_uses_fast_20s_timeout_while_segment_keeps_60s_timeout(monkeypatc
         ],
     )
     refined = refiner.refine_transcript(tr)
-    # Gỡ cooldown Groq giả lập để kiểm tra luôn timeout của segment trên cả Groq lẫn Gemini
+    # Gỡ cooldown Gemini giả lập để kiểm tra luôn timeout của segment trên cả Gemini lẫn Groq Qwen
     refiner.exhausted_models.clear()
     refiner._exhausted_at.clear()
     refiner.segment_transcript(refined, lesson_name="Demo", force_ai=True, max_retries=1)
 
-    assert groq_timeouts[0][1] <= 25.0, f"Refine trên Groq phải dùng timeout <=25s, thực tế: {groq_timeouts}"
-    assert groq_timeouts[-1][1] >= 60.0, f"Segment trên Groq phải giữ timeout >=60s, thực tế: {groq_timeouts}"
     assert gemini_timeouts[0][1] is not None and gemini_timeouts[0][1] <= 25000.0, (
         f"Refine trên Gemini phải dùng timeout <=25000ms, thực tế: {gemini_timeouts}"
     )
     assert gemini_timeouts[-1][1] is not None and gemini_timeouts[-1][1] >= 60000.0, (
         f"Segment trên Gemini phải giữ timeout >=60000ms, thực tế: {gemini_timeouts}"
     )
+    assert groq_timeouts[0][1] <= 25.0, f"Refine trên Groq phải dùng timeout <=25s, thực tế: {groq_timeouts}"
+    assert groq_timeouts[-1][1] >= 60.0, f"Segment trên Groq phải giữ timeout >=60s, thực tế: {groq_timeouts}"
 
 
 def test_refine_waits_for_earliest_cooldown_instead_of_skipping_remaining_batches(monkeypatch):
@@ -674,7 +643,7 @@ def test_refine_waits_for_earliest_cooldown_instead_of_skipping_remaining_batche
         model = body["model"]
         called_models.append(model)
         batch_calls["count"] += 1
-        # Lượt 1: model cuối còn lại (120b) dính 429 -> tất cả model rơi vào cooldown
+        # Lượt 1: model cuối còn lại (qwen) dính 429 -> tất cả model rơi vào cooldown
         if batch_calls["count"] == 1:
             raise urllib.error.HTTPError(
                 url=req.full_url,
@@ -696,16 +665,32 @@ def test_refine_waits_for_earliest_cooldown_instead_of_skipping_remaining_batche
             }]
         })
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(refiner_mod.default_ai_config, "gemini_api_key", "")
+    class SpyGeminiModels:
+        def generate_content(self, model, contents, config):
+            called_models.append(model)
+            ids = [f"S{i:04d}" for i in range(1, 5) if f'"S{i:04d}"' in contents]
+            class Resp:
+                text = json.dumps({
+                    "sentences": [{"start_id": sid, "end_id": sid, "text": f"Da chau chuot {sid}."} for sid in ids]
+                })
+            return Resp()
 
-    refiner = TranscriptRefiner(groq_api_key="gsk_test")
+    class SpyGeminiClient:
+        models = SpyGeminiModels()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: SpyGeminiClient())
+
+    refiner = TranscriptRefiner(api_key="fake-gemini-key", groq_api_key="gsk_test")
+    refiner.refine_models_to_try = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "qwen/qwen3.8-27b"]
+    refiner.models_to_try = list(refiner.refine_models_to_try)
+    refiner._default_models_to_try = tuple(refiner.models_to_try)
     now = time.monotonic()
-    # Giả lập: 20b còn 45s cooldown, qwen chỉ còn ~5s cooldown, 120b sắp bị 429 ở lô 1
-    refiner.exhausted_models = {"openai/gpt-oss-20b", "qwen/qwen3.8-27b"}
+    # Giả lập: flash-lite còn 45s cooldown, 3.8-flash chỉ còn ~5s cooldown, qwen sắp bị 429 ở lô 1
+    refiner.exhausted_models = {"gemini-3.5-flash-lite", "gemini-3.8-flash"}
     refiner._exhausted_at = {
-        "openai/gpt-oss-20b": now - 15.0,
-        "qwen/qwen3.8-27b": now - 55.0,
+        "gemini-3.5-flash-lite": now - 15.0,
+        "gemini-3.8-flash": now - 55.0,
     }
     refiner._build_char_batches = lambda sents, **kw: [[sents[0], sents[1]], [sents[2], sents[3]]]
 
@@ -721,7 +706,7 @@ def test_refine_waits_for_earliest_cooldown_instead_of_skipping_remaining_batche
     )
     result = refiner.refine_transcript(tr, max_workers=1)
 
-    # Phải chờ đúng khoảng ~5s cho qwen hồi (không chờ 45s và không bỏ qua lô 1 hay lô 2)
+    # Phải chờ đúng khoảng ~5s cho gemini-3.8-flash hồi (không chờ 45s và không bỏ qua lô 1 hay lô 2)
     assert len(waits) == 1
     assert 3.0 <= waits[0] <= 8.0, f"Thời gian chờ phải khớp model sắp hồi sớm nhất (~5s), thực tế: {waits}"
     assert [s.text for s in result.sentences] == [
@@ -730,7 +715,7 @@ def test_refine_waits_for_earliest_cooldown_instead_of_skipping_remaining_batche
         "Da chau chuot S0003.",
         "Da chau chuot S0004.",
     ]
-    assert called_models == ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "qwen/qwen3.8-27b"]
+    assert called_models == ["qwen/qwen3.8-27b", "gemini-3.8-flash", "gemini-3.8-flash"]
 
 
 def test_refine_does_not_wait_when_all_models_permanently_unavailable(monkeypatch):
@@ -813,39 +798,41 @@ def test_config_loads_optional_segment_llm_env_and_classifies_402(monkeypatch):
 
 
 def test_custom_segment_llm_used_only_for_segment_not_refine(monkeypatch):
-    """Model SEGMENT_LLM_* chỉ được ưu tiên ở bước phân đoạn (segment), tuyệt đối không chen vào bước chau chuốt (refine)."""
-    captured = []
+    """Spec mới: Model SEGMENT_LLM_* chỉ ưu tiên ở bước phân đoạn (segment); bước chau chuốt (refine) chạy bằng Gemini."""
+    captured_http = []
+    captured_gemini = []
+
+    class FakeGeminiModels:
+        def generate_content(self, model, contents, config):
+            captured_gemini.append(model)
+            class Resp:
+                text = json.dumps({
+                    "sentences": [
+                        {"start_id": "S0001", "end_id": "S0001", "text": "Xin chào Web3."},
+                        {"start_id": "S0002", "end_id": "S0002", "text": "Giải đáp câu hỏi."},
+                    ]
+                })
+            return Resp()
+
+    class FakeGeminiClient:
+        models = FakeGeminiModels()
 
     def fake_urlopen(req, timeout=None):
         body = json.loads(req.data.decode("utf-8"))
-        captured.append((req.full_url, req.get_header("Authorization"), body, timeout))
-        if req.full_url == "https://api.xah.io/v1/chat/completions":
-            return _FakeHTTPResponse({
-                "choices": [{
-                    "message": {
-                        "content": json.dumps({
-                            "sections": [{
-                                "label": "Hỏi đáp",
-                                "topics": [{
-                                    "title": "Giải đáp Web3",
-                                    "slug": "giai-dap-web3",
-                                    "start_id": "S0001",
-                                    "end_id": "S0002",
-                                }],
-                            }]
-                        })
-                    },
-                    "finish_reason": "stop",
-                }]
-            })
+        captured_http.append((req.full_url, req.get_header("Authorization"), body, timeout))
         return _FakeHTTPResponse({
             "choices": [{
                 "message": {
                     "content": json.dumps({
-                        "sentences": [
-                            {"start_id": "S0001", "end_id": "S0001", "text": "Xin chào Web3."},
-                            {"start_id": "S0002", "end_id": "S0002", "text": "Giải đáp câu hỏi."},
-                        ]
+                        "sections": [{
+                            "label": "Hỏi đáp",
+                            "topics": [{
+                                "title": "Giải đáp Web3",
+                                "slug": "giai-dap-web3",
+                                "start_id": "S0001",
+                                "end_id": "S0002",
+                            }],
+                        }]
                     })
                 },
                 "finish_reason": "stop",
@@ -853,7 +840,7 @@ def test_custom_segment_llm_used_only_for_segment_not_refine(monkeypatch):
         })
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: object())
+    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: FakeGeminiClient())
 
     refiner = TranscriptRefiner(
         api_key="gem_test",
@@ -864,9 +851,9 @@ def test_custom_segment_llm_used_only_for_segment_not_refine(monkeypatch):
     )
 
     assert "pandaka/deepseek-v4.1-flash-1017" not in refiner.refine_models_to_try
-    assert refiner.refine_models_to_try[0] == "openai/gpt-oss-20b"
+    assert refiner.refine_models_to_try[0] == "gemini-3.5-flash-lite"
     assert refiner.segment_models_to_try[0] == "pandaka/deepseek-v4.1-flash-1017"
-    assert refiner.segment_models_to_try[1] == "openai/gpt-oss-120b"
+    assert refiner.segment_models_to_try[1] == "gemini-3.5-flash-lite"
 
     tr = TranscriptOutput(
         video="web3.mp4",
@@ -879,12 +866,9 @@ def test_custom_segment_llm_used_only_for_segment_not_refine(monkeypatch):
     refined = refiner.refine_transcript(tr, max_workers=1)
     seg_res = refiner.segment_transcript(refined, lesson_name="Web3", force_ai=True, max_retries=1)
 
-    assert len(captured) == 2
-    ref_url, ref_auth, ref_body, _ = captured[0]
-    seg_url, seg_auth, seg_body, seg_timeout = captured[1]
-    assert ref_url == "https://api.groq.com/openai/v1/chat/completions"
-    assert ref_auth == "Bearer gsk_test"
-    assert ref_body["model"] == "openai/gpt-oss-20b"
+    assert captured_gemini == ["gemini-3.5-flash-lite"]
+    assert len(captured_http) == 1
+    seg_url, seg_auth, seg_body, seg_timeout = captured_http[0]
     assert seg_url == "https://api.xah.io/v1/chat/completions"
     assert seg_auth == "Bearer sk_xah_test"
     assert seg_body["model"] == "pandaka/deepseek-v4.1-flash-1017"
@@ -894,7 +878,7 @@ def test_custom_segment_llm_used_only_for_segment_not_refine(monkeypatch):
 
 
 def test_custom_segment_llm_401_falls_back_to_groq_without_disabling_groq(monkeypatch):
-    """Nếu endpoint SEGMENT_LLM lỗi 401 (key sai/hết hạn), chỉ loại model đó và fallback sang Groq mà không vô hiệu hóa Groq."""
+    """Spec mới: Nếu endpoint SEGMENT_LLM lỗi 401 (khi không có Gemini), chỉ loại model đó và fallback sang Qwen Groq mà không vô hiệu hóa Groq."""
     called = []
 
     def fake_urlopen(req, timeout=None):
@@ -945,10 +929,10 @@ def test_custom_segment_llm_401_falls_back_to_groq_without_disabling_groq(monkey
 
     assert called == [
         ("https://api.xah.io/v1/chat/completions", "pandaka/deepseek-v4.1-flash-1017"),
-        ("https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"),
+        ("https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b"),
     ]
     assert "pandaka/deepseek-v4.1-flash-1017" in refiner._unavailable_models
-    assert "openai/gpt-oss-120b" not in refiner._unavailable_models
+    assert "qwen/qwen3.8-27b" not in refiner._unavailable_models
     assert seg_res["segments"][0]["topic"] == "Mở đầu"
 
 
