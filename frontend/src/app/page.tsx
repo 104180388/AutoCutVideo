@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { SegmentsData, Segment, Sentence, TranscriptData, User, JoinedVideoClip } from "@/types";
-import { getCurrentUser } from "@/lib/auth";
+import { ensureAuthenticated, getCurrentUser } from "@/lib/auth";
 import {
   fetchConfig,
   submitRenderSegments,
@@ -13,8 +13,21 @@ import {
   fetchBackendVideos,
   analyzeVideoWithAutoSync,
   saveProjectToBackend,
+  resolveProtectedStreamUrl,
+  mergeSelectedClipsBackend,
+  deleteExportDirectory,
+  uploadVideoFile,
   API_BASE,
 } from "@/lib/api";
+import {
+  mergeTimelineSegments,
+  extractSha256FromStreamUrl,
+  buildMergeClipItems,
+  buildRenderSegmentsPayload,
+  getCheckedSegmentsInOrder,
+  reconcileSelectedSegmentIds,
+} from "@/lib/mergeSelection";
+import { clearAllTimerRefs } from "@/lib/timerManager";
 
 import { StudioSidebar } from "@/components/StudioSidebar";
 import { StudioHeader } from "@/components/StudioHeader";
@@ -43,7 +56,7 @@ import {
   resolvePlayableVideoUrl,
 } from "@/lib/videoLibrary";
 import { getVideoBlob } from "@/lib/videoStorage";
-import { recalculateParts, slugify, formatTime } from "@/lib/utils";
+import { recalculateParts, slugify, formatTime, generateSegmentsFromSentences } from "@/lib/utils";
 import { CheckCircle2, AlertCircle } from "lucide-react";
 
 // Dữ liệu chuẩn theo Bài 08 - Ép kiểu dữ liệu Python matching reference image
@@ -143,6 +156,7 @@ const BAI08_TRANSCRIPT_DATA: TranscriptData = {
 const syncLibraryCardsFromLibrary = (items: VideoLibraryItem[]): LibraryVideoCard[] => {
   return items.map((item, idx) => ({
     id: item.id || `lib_${idx}`,
+    videoId: item.videoId,
     title: item.title || item.lesson || item.name,
     fileName: item.name,
     durationStr: formatTime(item.duration),
@@ -169,9 +183,10 @@ const INITIAL_JOINED_VIDEOS: JoinedVideoClip[] = [
   },
 ];
 
+
 function normalizeContiguousSegments(segments: Segment[], totalDuration: number): Segment[] {
   if (!segments || segments.length === 0) return segments;
-  const rawResult: Segment[] = [];
+  const result: Segment[] = [];
   let currentStart = 0.0;
   const dur = Math.max(1, totalDuration);
 
@@ -185,62 +200,28 @@ function normalizeContiguousSegments(segments: Segment[], totalDuration: number)
       end = Number(dur.toFixed(1));
     } else {
       const nextSeg = segments[i + 1];
-      // Khoảng chết/khoảng lặng giữa 2 phân đoạn mặc định nối trọn vẹn vào cuối phân đoạn trước,
-      // giúp phân đoạn kế tiếp bắt đầu chuẩn xác theo mốc thời gian câu nói thực tế
+      // Nếu có khoảng trống giữa đoạn hiện tại và đoạn kế tiếp (nextSeg.start > s.end)
       if (nextSeg && nextSeg.start > s.end) {
-        end = Number(nextSeg.start.toFixed(1));
+        end = Number(((s.end + nextSeg.start) / 2).toFixed(1));
       } else {
         end = Number(s.end.toFixed(1));
       }
     }
 
     if (end <= start) {
-      end = Number((start + Math.max(5, (dur - start) / (segments.length - i))).toFixed(1));
+      end = Number((start + Math.max(1, (dur - start) / (segments.length - i))).toFixed(1));
     }
     currentStart = end;
 
     const sectionFolder = `${s.section_no.toString().padStart(2, "0")}_${s.section.replace(/\s+/g, "")}`;
-    rawResult.push({
+    result.push({
       ...s,
       start,
       end,
       parts: recalculateParts(start, end, sectionFolder, s.topic_no, s.slug),
     });
   }
-
-  // Loại bỏ triệt để các phân đoạn ngắn vô nghĩa (dưới 5s hoặc 1s không có ý nghĩa)
-  const merged: Segment[] = [];
-  for (const seg of rawResult) {
-    const segDur = seg.end - seg.start;
-    if (segDur < 5.0 && merged.length > 0 && dur > 15.0) {
-      // Gộp vào phân đoạn ngay trước đó
-      const prev = merged[merged.length - 1];
-      prev.end = seg.end;
-      const secFolder = `${prev.section_no.toString().padStart(2, "0")}_${prev.section.replace(/\s+/g, "")}`;
-      prev.parts = recalculateParts(prev.start, prev.end, secFolder, prev.topic_no, prev.slug);
-    } else {
-      merged.push(seg);
-    }
-  }
-
-  // Nếu đoạn đầu tiên bị ngắn dưới 5s và có đoạn sau thì gộp vào đoạn sau
-  if (merged.length > 1 && (merged[0].end - merged[0].start) < 5.0 && dur > 15.0) {
-    const first = merged.shift()!;
-    merged[0].start = first.start;
-    const secFolder = `${merged[0].section_no.toString().padStart(2, "0")}_${merged[0].section.replace(/\s+/g, "")}`;
-    merged[0].parts = recalculateParts(merged[0].start, merged[0].end, secFolder, merged[0].topic_no, merged[0].slug);
-  }
-
-  // Đánh lại số thứ tự phân đoạn liên tục
-  return merged.map((s, idx) => {
-    const topicNo = idx + 1;
-    const secFolder = `${s.section_no.toString().padStart(2, "0")}_${s.section.replace(/\s+/g, "")}`;
-    return {
-      ...s,
-      topic_no: topicNo,
-      parts: recalculateParts(s.start, s.end, secFolder, topicNo, s.slug),
-    };
-  });
+  return result;
 }
 
 function normalizeTranscript(trans: TranscriptData | undefined, totalDur: number): TranscriptData | undefined {
@@ -265,8 +246,6 @@ export default function Home() {
   const [transcript, setTranscript] = useState<TranscriptData | undefined>(BAI08_TRANSCRIPT_DATA);
   const [backendOnline, setBackendOnline] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
-  const currentTimeRef = useRef(currentTime);
-  currentTimeRef.current = currentTime;
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [activeSegmentId, setActiveSegmentId] = useState<string | undefined>("seg_01");
   const [isRendering, setIsRendering] = useState<boolean>(false);
@@ -274,6 +253,7 @@ export default function Home() {
   const [isAddVideoOpen, setIsAddVideoOpen] = useState<boolean>(false);
   const [externalVideoUrl, setExternalVideoUrl] = useState<string | null>("/videos/Bai08_Ep_kieu_du_lieu.mp4");
   const [currentVideoHash, setCurrentVideoHash] = useState<string>("");
+  const [currentVideoId, setCurrentVideoId] = useState<number | undefined>(undefined);
   const [isLibraryOpen, setIsLibraryOpen] = useState<boolean>(false);
   const [videoLibrary, setVideoLibrary] = useState<VideoLibraryItem[]>([]);
   const [undoStack, setUndoStack] = useState<Segment[][]>([]);
@@ -297,6 +277,8 @@ export default function Home() {
   const [analysisProgress, setAnalysisProgress] = useState<number>(0);
   const [analysisStep, setAnalysisStep] = useState<string>("");
   const progressTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const renderTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const analyzeTickerRef = useRef<NodeJS.Timeout | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
   // Tiến độ Cắt Video & Tải File Xuất Bản (Export & Analysis Progress Modal)
@@ -309,6 +291,9 @@ export default function Home() {
   const [renderedClips, setRenderedClips] = useState<RenderedClipItem[]>([]);
   const [renderedOutputDir, setRenderedOutputDir] = useState<string>("");
   const [totalRenderedCount, setTotalRenderedCount] = useState<number>(0);
+  const [checkedTimelineIds, setCheckedTimelineIds] = useState<string[]>([]);
+  const [isSelectingExportSegments, setIsSelectingExportSegments] = useState<boolean>(false);
+  const pendingExportRef = useRef<{ segments: Segment[]; format: "separate" | "merged" } | null>(null);
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prev) => !prev);
@@ -346,36 +331,30 @@ export default function Home() {
     showToast("success", `✓ Đã cập nhật màu nền giao diện mới: ${color.toUpperCase()}`);
   }, [showToast]);
 
-  // Check login authentication
+  // Check login authentication and restore in-memory JWT via HttpOnly refresh cookie
   useEffect(() => {
-    const user = getCurrentUser();
-    if (!user) {
-      router.push("/login");
-    } else {
-      setCurrentUser(user);
+    let active = true;
+    const cachedUser = getCurrentUser();
+    if (cachedUser) {
+      setCurrentUser(cachedUser);
     }
+    ensureAuthenticated().then((user) => {
+      if (!active) return;
+      if (!user) {
+        router.push("/login");
+      } else {
+        setCurrentUser(user);
+      }
+    });
     return () => {
-      if (progressTimerRef.current) clearInterval(progressTimerRef.current);
+      active = false;
+      clearAllTimerRefs([progressTimerRef, renderTimerRef, analyzeTickerRef]);
     };
   }, [router]);
 
   // 1. Phục hồi Active Session từ localStorage & IndexedDB ngay khi mount (F5)
   useEffect(() => {
     let isCancelled = false;
-    const restoredBlobUrls = new Set<string>();
-    const blobUrlRequests = new Map<string, Promise<string | null>>();
-    const restoreBlobUrl = (name: string): Promise<string | null> => {
-      const existing = blobUrlRequests.get(name);
-      if (existing) return existing;
-      const request = getVideoBlob(name).then((blob) => {
-        if (!blob || isCancelled) return null;
-        const url = URL.createObjectURL(blob);
-        restoredBlobUrls.add(url);
-        return url;
-      });
-      blobUrlRequests.set(name, request);
-      return request;
-    };
 
     async function restoreSessionAndLoad() {
       let restored = false;
@@ -397,7 +376,21 @@ export default function Home() {
               const validSegments = saved.data.segments.filter(
                 (s: Segment) => s && typeof s.start === "number" && typeof s.end === "number"
               );
-              setData({ ...saved.data, segments: validSegments.length > 0 ? validSegments : saved.data.segments });
+              let restoredVidId: number | undefined = undefined;
+              if (typeof saved.videoId === "number") {
+                restoredVidId = saved.videoId;
+              } else if (typeof saved.data?.videoId === "number") {
+                restoredVidId = saved.data.videoId;
+              }
+              if (restoredVidId !== undefined) {
+                setCurrentVideoId(restoredVidId);
+              }
+
+              setData({
+                ...saved.data,
+                videoId: restoredVidId ?? saved.data?.videoId,
+                segments: validSegments.length > 0 ? validSegments : saved.data.segments
+              });
               restoredVideoName = saved.data.video;
               restoredTotalDur = totalDur;
               if (saved.transcript) {
@@ -432,11 +425,11 @@ export default function Home() {
         let finalUrl: string | null = null;
         if (!restoredUrl || restoredUrl.startsWith("blob:") || restoredUrl.includes("commondatastorage.googleapis.com")) {
           // Thử lấy blob từ IndexedDB để tạo lại object URL mới
-          const cachedUrl = await restoreBlobUrl(restoredVideoName);
-          if (cachedUrl && !isCancelled) {
-            finalUrl = cachedUrl;
+          const cachedBlob = await getVideoBlob(restoredVideoName);
+          if (cachedBlob && !isCancelled) {
+            finalUrl = URL.createObjectURL(cachedBlob);
           } else if (restoredHash) {
-            finalUrl = `${API_BASE}/stream/${restoredHash}`;
+            finalUrl = await resolveProtectedStreamUrl(`${API_BASE}/stream/${restoredHash}`);
           } else {
             finalUrl = resolvePlayableVideoUrl(restoredUrl || undefined, restoredVideoName);
           }
@@ -453,9 +446,9 @@ export default function Home() {
               restoredJoinedVideos.map(async (clip, idx) => {
                 let clipUrl = clip.url;
                 if (!clipUrl || clipUrl.startsWith("blob:") || clipUrl.includes("commondatastorage.googleapis.com")) {
-                  const cachedUrl = await restoreBlobUrl(clip.fileName);
-                  if (cachedUrl) {
-                    clipUrl = cachedUrl;
+                  const blob = await getVideoBlob(clip.fileName);
+                  if (blob) {
+                    clipUrl = URL.createObjectURL(blob);
                   } else if (idx === 0 && finalUrl) {
                     clipUrl = finalUrl;
                   } else {
@@ -499,14 +492,19 @@ export default function Home() {
         const loadedLib = getLibraryVideos();
         const refreshedLib = await Promise.all(
           loadedLib.map(async (item) => {
-            if (item.url && item.url.startsWith("blob:")) {
-              const cachedUrl = await restoreBlobUrl(item.name);
-              if (cachedUrl) {
-                return { ...item, url: cachedUrl };
+            let itemUrl = item.url;
+            if (itemUrl && itemUrl.startsWith("blob:")) {
+              const b = await getVideoBlob(item.name);
+              if (b) {
+                itemUrl = URL.createObjectURL(b);
+              } else {
+                itemUrl = resolvePlayableVideoUrl(undefined, item.name);
               }
-              return { ...item, url: resolvePlayableVideoUrl(undefined, item.name) };
             }
-            return item;
+            return {
+              ...item,
+              url: itemUrl,
+            };
           })
         );
         setVideoLibrary(refreshedLib);
@@ -531,6 +529,7 @@ export default function Home() {
         ) {
           const dbItems: VideoLibraryItem[] = backendVidsRes.data.map((item, idx) => ({
             id: `backend_vid_${item.id || idx}`,
+            videoId: item.id,
             name: item.fileName,
             lesson: item.fileName.replace(/\.[^/.]+$/, ""),
             title: item.fileName.replace(/\.[^/.]+$/, ""),
@@ -561,7 +560,6 @@ export default function Home() {
 
     return () => {
       isCancelled = true;
-      restoredBlobUrls.forEach((url) => URL.revokeObjectURL(url));
     };
   }, []);
 
@@ -589,36 +587,42 @@ export default function Home() {
     if (typeof window === "undefined") return;
     if (!data || !data.video) return;
 
-    const timer = window.setTimeout(() => {
-      try {
-        const sessionData = {
-          data,
-          transcript,
-          externalVideoUrl,
-          currentVideoHash,
-          activeSegmentId,
-          currentTime: currentTimeRef.current,
-          joinedVideos,
-        };
-        localStorage.setItem("autocut_active_session", JSON.stringify(sessionData));
-      } catch (e) {
-        console.warn("Khong the ghi session vao localStorage:", e);
-      }
-    }, 1500);
-    return () => window.clearTimeout(timer);
+    try {
+      const activeVidId = data.videoId ?? currentVideoId;
+      const sessionData = {
+        videoId: activeVidId,
+        data: {
+          ...data,
+          videoId: activeVidId,
+        },
+        transcript,
+        externalVideoUrl,
+        currentVideoHash,
+        activeSegmentId,
+        currentTime,
+        joinedVideos,
+      };
+      localStorage.setItem("autocut_active_session", JSON.stringify(sessionData));
+    } catch (e) {
+      console.warn("Khong the ghi session vao localStorage:", e);
+    }
   }, [
     isSessionLoaded,
     data,
+    currentVideoId,
     transcript,
     externalVideoUrl,
     currentVideoHash,
     activeSegmentId,
-    isPlaying,
+    currentTime,
     joinedVideos,
   ]);
 
   // Segment modifications with Undo history
-  const handleUpdateSegments = (newSegments: Segment[]) => {
+  const handleUpdateSegments = (
+    newSegments: Segment[],
+    options?: { action?: "delete" | "merge" | "update" }
+  ) => {
     setUndoStack((prev) => [...prev.slice(-30), data.segments]);
     setRedoStack([]);
 
@@ -631,8 +635,8 @@ export default function Home() {
     updateVideoSegmentsInLibrary(data.video, newSegments);
     setVideoLibrary(getLibraryVideos());
 
-    // Nếu số phân đoạn giảm (có phân đoạn bị xóa):
-    if (newSegments.length < data.segments.length) {
+    // Nếu số phân đoạn giảm (có phân đoạn bị xóa, không phải thao tác gộp):
+    if (options?.action !== "merge" && newSegments.length < data.segments.length) {
       const deletedSeg = data.segments.find((s) => !newSegments.some((ns) => ns.id === s.id));
       if (deletedSeg) {
         showToast("info", `✓ Đã xóa "${deletedSeg.topic}". Trình phát sẽ tự động bỏ qua đoạn này khi phát.`);
@@ -759,114 +763,299 @@ export default function Home() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleSaveProject]);
 
-  const handleOpenExportModal = () => {
-    setIsRendering(false);
-    setProgressModalMode("render");
-    setRenderedClips([]);
-    setProgressPercent(0);
-    setProgressError(null);
-    setIsProgressModalOpen(true);
+  const syncLocalVideoBlob = async (
+    syncedByName: Map<string, { sha256: string; cloudUrl?: string }>,
+    vName: string,
+    vUrl?: string,
+    vHash?: string
+  ) => {
+    if (!vName || vHash || syncedByName.has(vName)) return;
+    const needsSync =
+      Boolean(vUrl?.startsWith("blob:")) ||
+      (!vUrl?.startsWith("http") && !vUrl?.includes("/videos/") && !extractSha256FromStreamUrl(vUrl));
+    if (!needsSync) return;
+    const localBlob = await getVideoBlob(vName).catch(() => null);
+    if (localBlob && localBlob.size > 0) {
+      const uploadTarget =
+        typeof File !== "undefined" && localBlob instanceof File
+          ? localBlob
+          : new File([localBlob], vName, { type: localBlob.type || "video/mp4" });
+      const up = await uploadVideoFile(uploadTarget);
+      if (up.source === "api" && up.data?.sha256) {
+        syncedByName.set(vName, { sha256: up.data.sha256, cloudUrl: up.data.cloud_url });
+        if (vName === data.video) {
+          setCurrentVideoHash(up.data.sha256);
+        }
+      }
+    }
   };
 
-  const handleStartRender = async (selectedSegments: Segment[]) => {
-    if (!selectedSegments || selectedSegments.length === 0) {
-      showToast("error", "Vui lòng chọn ít nhất 1 phân đoạn để tải về!");
+  const handleRender = async () => {
+    const exportPlan = pendingExportRef.current;
+    pendingExportRef.current = null;
+    const targetSegments = exportPlan?.segments?.length ? exportPlan.segments : data.segments;
+    const exportFormat = exportPlan?.format ?? "separate";
+
+    if (targetSegments.length === 0) {
+      showToast("info", "Chưa có phân đoạn nào để xuất!");
       return;
     }
+
     setIsRendering(true);
+    setIsSelectingExportSegments(false);
+    setIsProgressModalOpen(true);
     setProgressModalMode("render");
-    setProgressPercent(15);
+    setProgressPercent(12);
     setProgressError(null);
     setRenderedClips([]);
     setRenderedOutputDir("");
-    setProgressActionText(`Đang khởi tạo cắt ${selectedSegments.length} phân đoạn đã chọn...`);
+    setTotalRenderedCount(0);
+    setProgressActionText(`Đang chuẩn bị cắt ${targetSegments.length} phân đoạn đã chọn...`);
 
     const initialSteps: ProgressStep[] = [
       {
         id: "step-plan",
-        title: "1. Khởi tạo danh sách phân đoạn",
-        description: `Áp dụng padding âm thanh cho ${selectedSegments.length} phân đoạn được chọn.`,
+        title: `1. Chuẩn bị nguồn & danh sách ${targetSegments.length} phân đoạn đã chọn`,
+        description:
+          exportFormat === "merged"
+            ? "Cắt chính xác từng đoạn và ghép thành 1 video MP4 duy nhất."
+            : "Ưu tiên Stream Copy (-c copy) để cắt siêu tốc từng đoạn, chỉ xử lý các đoạn đã chọn.",
         status: "running",
       },
       {
         id: "step-cut",
-        title: "2. Cắt video Accurate Cut bằng FFmpeg (libx264)",
-        description: "Re-encode chính xác từng frame, khử hoàn toàn lỗi đen hình I-Frame.",
+        title: "2. Cắt video bằng FFmpeg",
+        description: "Cắt xong đoạn nào hiển thị liên kết tải về ngay đoạn đó.",
         status: "pending",
       },
       {
         id: "step-output",
-        title: "3. Đóng gói & tạo liên kết tải file xuất bản",
-        description: "Tạo liên kết tải trực tiếp về máy tính.",
+        title: "3. Hoàn tất đóng gói & sẵn sàng tải về",
+        description: "Lưu tại thư mục output và sẵn sàng tải lẻ hoặc nén ZIP các đoạn đã chọn.",
         status: "pending",
       },
     ];
     setProgressSteps(initialSteps);
 
-    // Tự động tăng phần trăm nhịp nhàng để người dùng thấy rõ tiến trình
-    let currentP = 20;
-    const progressTimer = setInterval(() => {
-      currentP = Math.min(88, currentP + Math.floor(Math.random() * 8) + 3);
-      setProgressPercent(currentP);
-      if (currentP > 30 && currentP < 85) {
-        const segIdx = Math.min(
-          selectedSegments.length - 1,
-          Math.floor(((currentP - 30) / 55) * selectedSegments.length)
-        );
-        const activeSeg = selectedSegments[segIdx];
-        setProgressActionText(
-          `Đang cắt clip #${segIdx + 1}/${selectedSegments.length}: ${activeSeg?.topic || "Phân đoạn"}...`
-        );
-        setProgressSteps((prev) =>
-          prev.map((s) => {
-            if (s.id === "step-plan") return { ...s, status: "completed" };
-            if (s.id === "step-cut") return { ...s, status: "running" };
-            return s;
-          })
-        );
-      }
+    let currentP = 15;
+    if (renderTimerRef.current) clearInterval(renderTimerRef.current);
+    renderTimerRef.current = setInterval(() => {
+      currentP = Math.min(88, currentP + 3);
+      setProgressPercent((prev) => Math.max(prev, currentP));
     }, 700);
 
     try {
-      const result = await submitRenderSegments({
-        ...data,
-        segments: selectedSegments,
-        reviewed: true,
+      const syncedByName = new Map<string, { sha256: string; cloudUrl?: string }>();
+      const mappedAll = buildRenderSegmentsPayload(targetSegments, joinedVideos, {
+        videoName: data.video,
+        videoUrl: externalVideoUrl || undefined,
+        videoHash: currentVideoHash || undefined,
       });
-      clearInterval(progressTimer);
 
-      if (result.success) {
+      for (const segItem of mappedAll) {
+        await syncLocalVideoBlob(
+          syncedByName,
+          segItem.videoName || data.video,
+          segItem.videoUrl,
+          segItem.videoHash
+        );
+      }
+
+      setProgressSteps((prev) =>
+        prev.map((s) =>
+          s.id === "step-plan"
+            ? { ...s, status: "completed" }
+            : s.id === "step-cut"
+            ? { ...s, status: "running" }
+            : s
+        )
+      );
+
+      if (exportFormat === "merged" && targetSegments.length >= 2) {
+        setProgressActionText(`Đang cắt & ghép ${targetSegments.length} đoạn đã chọn thành 1 file MP4...`);
+        const mergeItems = buildMergeClipItems(targetSegments, joinedVideos, {
+          videoName: data.video,
+          videoUrl: externalVideoUrl || undefined,
+          videoHash: currentVideoHash || undefined,
+        }).map((it) => {
+          const synced = syncedByName.get(it.videoName);
+          return synced ? { ...it, videoHash: synced.sha256, videoUrl: synced.cloudUrl || it.videoUrl } : it;
+        });
+
+        const lessonTitle = data.lesson || data.video.replace(/\.[^/.]+$/, "") || "clips";
+        const mergedRes = await mergeSelectedClipsBackend({
+          videoName: data.video,
+          videoHash: syncedByName.get(data.video)?.sha256 || currentVideoHash || undefined,
+          videoUrl: syncedByName.get(data.video)?.cloudUrl || externalVideoUrl || undefined,
+          lesson: lessonTitle,
+          user: currentUser?.id || currentUser?.username || "admin",
+          segments: mergeItems,
+        });
+
+        if (renderTimerRef.current) {
+          clearInterval(renderTimerRef.current);
+          renderTimerRef.current = null;
+        }
+
+        if (mergedRes.source === "api" && mergedRes.data) {
+          const merged = mergedRes.data;
+          const friendlyFileName = `${slugify(lessonTitle) || "merged"}_ghep_${merged.mergedCount}_doan.mp4`;
+          setProgressPercent(100);
+          setProgressActionText(merged.message || `Đã gộp ${merged.mergedCount} đoạn thành 1 file MP4!`);
+          setProgressSteps((prev) => prev.map((s) => ({ ...s, status: "completed" })));
+          setRenderedClips([
+            {
+              file: friendlyFileName,
+              path: merged.outputFile,
+              sizeBytes: merged.outputSizeBytes || 0,
+              executionMs: merged.executionTimeMs || 0,
+            },
+          ]);
+          setRenderedOutputDir("output/combined");
+          setTotalRenderedCount(1);
+          showToast("success", merged.message || "Đã xuất gộp video thành công!");
+        } else {
+          setProgressPercent(60);
+          setProgressError(mergedRes.error || "Không thể xuất gộp các phân đoạn đã chọn");
+          setProgressSteps((prev) =>
+            prev.map((s) => (s.status === "running" ? { ...s, status: "error" } : s))
+          );
+          showToast("error", `Lỗi: ${mergedRes.error || "Xuất gộp thất bại"}`);
+        }
+        return;
+      }
+
+      let allSuccess = true;
+      let totalFiles = 0;
+      let lastMessage = "";
+
+      for (let i = 0; i < mappedAll.length; i++) {
+        const segPayload = mappedAll[i];
+        const synced = segPayload.videoName ? syncedByName.get(segPayload.videoName) : undefined;
+        const enrichedSeg = synced
+          ? { ...segPayload, videoHash: synced.sha256, videoUrl: synced.cloudUrl || segPayload.videoUrl }
+          : segPayload;
+
+        setProgressActionText(
+          `Đang cắt đoạn #${i + 1}/${mappedAll.length}: ${enrichedSeg.topic || "Phân đoạn"}...`
+        );
+
+        const topSynced = syncedByName.get(data.video);
+        const result = await submitRenderSegments({
+          ...data,
+          videoHash: topSynced?.sha256 || currentVideoHash || undefined,
+          videoUrl: topSynced?.cloudUrl || externalVideoUrl || undefined,
+          autoConcat: false,
+          reviewed: true,
+          segments: [enrichedSeg],
+        });
+
+        if (!result.success) {
+          allSuccess = false;
+          setProgressError(result.message || "Lỗi khi thực thi cắt video");
+          setProgressSteps((prev) =>
+            prev.map((s) => (s.status === "running" ? { ...s, status: "error" } : s))
+          );
+          showToast("error", `Lỗi: ${result.message}`);
+          break;
+        }
+
+        const newFiles = result.renderedFiles || [];
+        totalFiles += newFiles.length;
+        lastMessage = result.message;
+        if (newFiles.length > 0) {
+          setRenderedClips((prev) => [...prev, ...newFiles]);
+          setTotalRenderedCount((prev) => prev + newFiles.length);
+        }
+        if (result.outputDirectory) {
+          setRenderedOutputDir(result.outputDirectory);
+        }
+        const pctDone = Math.round(((i + 1) / mappedAll.length) * 100);
+        setProgressPercent(pctDone);
+      }
+
+      if (renderTimerRef.current) {
+        clearInterval(renderTimerRef.current);
+        renderTimerRef.current = null;
+      }
+
+      if (allSuccess) {
         setProgressPercent(100);
-        setProgressActionText("Đã hoàn tất xuất bản toàn bộ các clip video!");
-        setProgressSteps((prev) =>
-          prev.map((s) => ({ ...s, status: "completed" }))
-        );
-        setRenderedClips(result.renderedFiles || []);
-        setRenderedOutputDir(result.outputDirectory || "");
-        setTotalRenderedCount(
-          result.totalRendered || result.renderedFiles?.length || selectedSegments.length
-        );
-
-        showToast(
-          "success",
-          `Đã cắt xong ${selectedSegments.length} phân đoạn! File đang được tải trực tiếp về máy tính của bạn.`
-        );
-      } else {
-        setProgressPercent(60);
-        setProgressError(result.message || "Lỗi khi thực thi cắt video");
-        setProgressSteps((prev) =>
-          prev.map((s) => (s.status === "running" ? { ...s, status: "error" } : s))
-        );
-        showToast("error", `Lỗi: ${result.message}`);
+        setProgressActionText(`Đã hoàn tất xuất ${totalFiles} clip từ ${mappedAll.length} phân đoạn đã chọn!`);
+        setProgressSteps((prev) => prev.map((s) => ({ ...s, status: "completed" })));
+        showToast("success", lastMessage || `Đã cắt thành công ${totalFiles} clip!`);
       }
     } catch (err) {
-      clearInterval(progressTimer);
+      if (renderTimerRef.current) {
+        clearInterval(renderTimerRef.current);
+        renderTimerRef.current = null;
+      }
       setProgressError(
         err instanceof Error ? err.message : "Lỗi ngoại lệ khi cắt video"
       );
     } finally {
+      if (renderTimerRef.current) clearInterval(renderTimerRef.current);
+      renderTimerRef.current = null;
       setIsRendering(false);
     }
+  };
+
+  const validCheckedTimelineIds = reconcileSelectedSegmentIds(checkedTimelineIds, data.segments);
+
+  const handleOpenExport = () => {
+    if (isRendering) return;
+    if (validCheckedTimelineIds.length > 0) {
+      pendingExportRef.current = {
+        segments: getCheckedSegmentsInOrder(data.segments, validCheckedTimelineIds),
+        format: "separate",
+      };
+      setIsSelectingExportSegments(false);
+      void handleRender();
+      return;
+    }
+
+    setIsSelectingExportSegments(true);
+    setProgressModalMode("render");
+    setProgressPercent(0);
+    setProgressError(null);
+    setRenderedClips([]);
+    setRenderedOutputDir("");
+    setTotalRenderedCount(0);
+    setIsProgressModalOpen(true);
+  };
+
+  const handleStartSelectedExport = (
+    selectedIds: string[],
+    exportFormat: "separate" | "merged"
+  ) => {
+    const chosen = getCheckedSegmentsInOrder(data.segments, selectedIds);
+    if (chosen.length === 0) {
+      showToast("info", "Vui lòng chọn ít nhất 1 phân đoạn để Export!");
+      return;
+    }
+    pendingExportRef.current = { segments: chosen, format: exportFormat };
+    setIsSelectingExportSegments(false);
+    void handleRender();
+  };
+
+  const handleMergeSelectedClips = (selectedSegments: Segment[]): boolean => {
+    const result = mergeTimelineSegments(
+      data.segments,
+      selectedSegments.map((s) => s.id),
+      joinedVideos
+    );
+    if (!result.ok) {
+      showToast("info", result.reason);
+      return false;
+    }
+
+    handleUpdateSegments(result.segments, { action: "merge" });
+    setActiveSegmentId(result.mergedSegment.id);
+    showToast(
+      "success",
+      `✓ Đã gộp ${result.mergedCount} phân đoạn thành "${result.mergedSegment.topic}" trên track Nội dung!`
+    );
+    return true;
   };
 
   const handleDurationChange = useCallback((detectedSecs: number) => {
@@ -932,7 +1121,9 @@ export default function Home() {
   }, []);
 
   const handleAddVideo = async (newVideo: NewVideoData) => {
-    setExternalVideoUrl(newVideo.url);
+    const authorizedUrl = await resolveProtectedStreamUrl(newVideo.url);
+    setExternalVideoUrl(authorizedUrl);
+    setCurrentVideoId(newVideo.videoId);
     if (newVideo.sha256) {
       setCurrentVideoHash(newVideo.sha256);
     } else {
@@ -945,7 +1136,10 @@ export default function Home() {
 
     // Nếu AI đã phân tích khi upload: nạp ngay transcript và segments
     if (newVideo.segmentsData && newVideo.segmentsData.segments.length > 0) {
-      setData(newVideo.segmentsData);
+      setData({
+        ...newVideo.segmentsData,
+        videoId: newVideo.videoId ?? newVideo.segmentsData.videoId,
+      });
       if (newVideo.transcript) {
         setTranscript(newVideo.transcript);
       }
@@ -954,6 +1148,7 @@ export default function Home() {
       setJoinedVideos([
         {
           id: `clip_${Date.now()}`,
+          videoId: newVideo.videoId,
           title: lessonTitle,
           fileName: newVideo.name,
           url: newVideo.url,
@@ -965,6 +1160,7 @@ export default function Home() {
 
       const libItem: VideoLibraryItem = {
         id: `vid_${Date.now()}`,
+        videoId: newVideo.videoId,
         name: newVideo.name,
         lesson: lessonTitle,
         title: lessonTitle,
@@ -983,6 +1179,7 @@ export default function Home() {
       setLibraryCards(syncLibraryCardsFromLibrary(updatedLib));
       setUndoStack([]);
       setRedoStack([]);
+      setCheckedTimelineIds([]);
       setCurrentTime(0);
       setIsPlaying(true);
 
@@ -1018,6 +1215,7 @@ export default function Home() {
 
     // Đặt mode = "raw" (Chưa phân tích)
     setData({
+      videoId: newVideo.videoId,
       video: newVideo.name,
       lesson: lessonTitle,
       mode: "raw",
@@ -1028,6 +1226,7 @@ export default function Home() {
     setJoinedVideos([
       {
         id: `clip_${Date.now()}`,
+        videoId: newVideo.videoId,
         title: lessonTitle,
         fileName: newVideo.name,
         url: newVideo.url,
@@ -1043,6 +1242,7 @@ export default function Home() {
     // Lưu video mới vào thư viện video
     const libItem: VideoLibraryItem = {
       id: `vid_${Date.now()}`,
+      videoId: newVideo.videoId,
       name: newVideo.name,
       lesson: lessonTitle,
       title: lessonTitle,
@@ -1061,6 +1261,7 @@ export default function Home() {
     setLibraryCards(syncLibraryCardsFromLibrary(updatedLib));
     setUndoStack([]);
     setRedoStack([]);
+    setCheckedTimelineIds([]);
 
     setActiveSegmentId(singleSegment.id);
     setCurrentTime(0);
@@ -1102,6 +1303,7 @@ export default function Home() {
     );
 
     if (progressTimerRef.current) clearInterval(progressTimerRef.current);
+    if (analyzeTickerRef.current) clearInterval(analyzeTickerRef.current);
     const startTime = Date.now();
     progressTimerRef.current = setInterval(() => {
       const elapsed = (Date.now() - startTime) / 1000;
@@ -1162,7 +1364,7 @@ export default function Home() {
     setProgressSteps(initialSteps);
 
     let tickerP = 15;
-    const ticker = setInterval(() => {
+    analyzeTickerRef.current = setInterval(() => {
       tickerP = Math.min(85, tickerP + Math.floor(Math.random() * 8) + 4);
       setProgressPercent(tickerP);
       if (tickerP >= 30 && tickerP < 60) {
@@ -1186,38 +1388,37 @@ export default function Home() {
       }
     }, 600);
 
-    const totalSecs = Math.max(
-      1,
-      Number(
-        (joinedVideos && joinedVideos.length > 0
-          ? joinedVideos.reduce((max, v) => Math.max(max, v.endOffset), 0)
-          : data.segments.reduce((max, s) => Math.max(max, s.end), 0)
-        ).toFixed(1)
-      )
-    );
+    try {
+      const totalSecs = Math.max(
+        5,
+        data.segments.reduce((max, s) => Math.max(max, s.end), 0)
+      );
 
-    const finalizeAnalysisSuccess = async (segCount: number, sentCount: number) => {
-      clearInterval(ticker);
-      if (progressTimerRef.current) {
-        clearInterval(progressTimerRef.current);
-        progressTimerRef.current = null;
-      }
-      setAnalysisProgress(100);
-      setAnalysisStep("✓ Hoàn tất phân tích AI 100%!");
-      setProgressPercent(100);
-      setProgressActionText(`Đã hoàn tất phân tích ${segCount} phân đoạn và bóc băng ${sentCount} câu thoại!`);
-      setProgressSteps((prev) => prev.map((s) => ({ ...s, status: "completed" })));
-      await new Promise((r) => setTimeout(r, 450));
-      setIsAnalyzing(false);
-      setAnalysisProgress(0);
-      setAnalysisStep("");
-    };
+      const finalizeAnalysisSuccess = async (segCount: number, sentCount: number) => {
+        if (analyzeTickerRef.current) {
+          clearInterval(analyzeTickerRef.current);
+          analyzeTickerRef.current = null;
+        }
+        if (progressTimerRef.current) {
+          clearInterval(progressTimerRef.current);
+          progressTimerRef.current = null;
+        }
+        setAnalysisProgress(100);
+        setAnalysisStep("✓ Hoàn tất phân tích AI 100%!");
+        setProgressPercent(100);
+        setProgressActionText(`Đã hoàn tất phân tích ${segCount} phân đoạn và bóc băng ${sentCount} câu thoại!`);
+        setProgressSteps((prev) => prev.map((s) => ({ ...s, status: "completed" })));
+        await new Promise((r) => setTimeout(r, 450));
+        setIsAnalyzing(false);
+        setAnalysisProgress(0);
+        setAnalysisStep("");
+      };
 
-    // Danh sách toàn bộ các video trên Timeline cần phân tích
-    const clipsToAnalyze: JoinedVideoClip[] =
-      joinedVideos && joinedVideos.length > 0
-        ? joinedVideos
-        : [
+      // Danh sách toàn bộ các video trên Timeline cần phân tích
+      const clipsToAnalyze: JoinedVideoClip[] =
+        joinedVideos && joinedVideos.length > 0
+          ? joinedVideos
+          : [
             {
               id: `clip_${Date.now()}`,
               title: data.lesson,
@@ -1229,285 +1430,269 @@ export default function Home() {
             },
           ];
 
-    const libVideos = getLibraryVideos();
-    const analyzedClipsData: Array<{
-      clip: JoinedVideoClip;
-      segments: Segment[];
-      sentences: Sentence[];
-    }> = [];
+      const libVideos = getLibraryVideos();
+      const analyzedClipsData: Array<{
+        clip: JoinedVideoClip;
+        segments: Segment[];
+        sentences: Sentence[];
+      }> = [];
 
-    for (let i = 0; i < clipsToAnalyze.length; i++) {
-      const clip = clipsToAnalyze[i];
-      const clipDur = Math.max(1, clip.duration || 60);
-      let clipSentences: Sentence[] = [];
-      let clipSegments: Segment[] = [];
+      for (let i = 0; i < clipsToAnalyze.length; i++) {
+        const clip = clipsToAnalyze[i];
+        const clipDur = Math.max(1, clip.duration || 60);
+        let clipSentences: Sentence[] = [];
+        let clipSegments: Segment[] = [];
 
-      // 1. ƯU TIÊN SỐ 1: Gọi trực tiếp Backend AI Spring Boot (/api/video/analyze) để chạy Gemini Segmenter
-      // Nếu uploads/ thiếu tệp nhưng trình duyệt còn giữ video trong IndexedDB, tự động đồng bộ lên Backend rồi thử lại.
-      const videoUrlToSend = clip.url || externalVideoUrl || undefined;
-      let backendHttpError: string | null = null;
+        // 1. ƯU TIÊN SỐ 1: Gọi trực tiếp Backend AI Spring Boot (/api/video/analyze) để chạy Gemini Segmenter
+        // Nếu uploads/ thiếu tệp nhưng trình duyệt còn giữ video trong IndexedDB, tự động đồng bộ lên Backend rồi thử lại.
+        const videoUrlToSend = clip.url || externalVideoUrl || undefined;
+        let backendHttpError: string | null = null;
 
-      try {
-        const syncResult = await analyzeVideoWithAutoSync({
-          videoName: clip.fileName,
-          lesson: clip.title,
-          duration: clipDur,
-          hash: currentVideoHash || undefined,
-          force: shouldForce,
-          url: videoUrlToSend,
-          getLocalBlob: () => getVideoBlob(clip.fileName),
-        });
-        if (syncResult.syncedHash && syncResult.syncedHash !== currentVideoHash) {
-          setCurrentVideoHash(syncResult.syncedHash);
-        }
-        if (
-          syncResult.syncedUrl &&
-          syncResult.syncedUrl !== externalVideoUrl &&
-          !syncResult.syncedUrl.startsWith("blob:")
-        ) {
-          setExternalVideoUrl(syncResult.syncedUrl);
-        }
-        const res = syncResult.response;
-        if (
-          res.source === "api" &&
-          res.data?.status === "SUCCESS" &&
-          res.data?.segmentsData?.segments &&
-          res.data.segmentsData.segments.length > 0
-        ) {
-          clipSegments = res.data.segmentsData.segments;
-          clipSentences = res.data.transcript?.sentences || [];
-        } else if (res.status !== undefined) {
-          backendHttpError = res.error || `Backend AI trả về lỗi HTTP ${res.status}`;
-        }
-      } catch (backendErr) {
-        console.warn(`Backend AI warning cho video "${clip.fileName}":`, backendErr);
-      }
-
-      if (clipSegments.length === 0 && backendHttpError) {
-        clearInterval(ticker);
-        if (progressTimerRef.current) {
-          clearInterval(progressTimerRef.current);
-          progressTimerRef.current = null;
-        }
-        setIsAnalyzing(false);
-        setProgressPercent(100);
-        setProgressError(backendHttpError);
-        setProgressActionText("Phân tích AI trên Backend gặp lỗi.");
-        showToast("error", `❌ Lỗi phân tích AI: ${backendHttpError}`);
-        return;
-      }
-
-      // 2. Dự phòng: Nếu Backend offline và KHÔNG bật forceRefresh, kiểm tra cache trong thư viện video (videoLibrary)
-      if (clipSegments.length === 0 && !shouldForce && data.mode !== "raw") {
-        const matchedLib = libVideos.find(
-          (v) =>
-            v.name &&
-            v.name.toLowerCase() === clip.fileName.toLowerCase() &&
-            v.status === "edited" &&
-            v.transcript?.sentences &&
-            v.transcript.sentences.length > 1
-        );
-
-        if (matchedLib?.segments && matchedLib.segments.length > 0) {
-          clipSegments = matchedLib.segments;
-          clipSentences = matchedLib.transcript?.sentences || [];
-        }
-      }
-
-      // 3. Dự phòng: Gọi route handler /api/groq nếu vẫn chưa có phân đoạn
-      if (clipSegments.length === 0) {
         try {
-          const groqFormData = new FormData();
-          groqFormData.append("videoName", clip.fileName);
-          groqFormData.append("lesson", clip.title);
-          if (shouldForce) {
-            groqFormData.append("force", "true");
-          }
-          if (currentVideoHash) {
-            groqFormData.append("hash", currentVideoHash);
-          }
-          if (videoUrlToSend) {
-            groqFormData.append("url", videoUrlToSend);
-          }
-          const localBlob = await getVideoBlob(clip.fileName);
-          if (localBlob) {
-            groqFormData.append("file", localBlob, clip.fileName);
-          }
-
-          const groqResp = await fetch("/api/groq", {
-            method: "POST",
-            body: groqFormData,
+          const clipHash =
+            extractSha256FromStreamUrl(clip.url) ||
+            (i === 0 && !clip.url?.includes("/videos/") ? currentVideoHash : undefined);
+          const syncResult = await analyzeVideoWithAutoSync({
+            videoName: clip.fileName,
+            lesson: clip.title,
+            duration: clipDur,
+            hash: clipHash || undefined,
+            force: shouldForce,
+            url: videoUrlToSend,
+            getLocalBlob: () => getVideoBlob(clip.fileName),
           });
-
-          if (groqResp.ok) {
-            const groqJson = await groqResp.json();
-            if (groqJson.segmentsData?.segments && groqJson.segmentsData.segments.length > 0) {
-              clipSegments = groqJson.segmentsData.segments;
-            }
-            if (clipSentences.length === 0 && groqJson.transcript?.sentences && groqJson.transcript.sentences.length > 0) {
-              clipSentences = groqJson.transcript.sentences;
-            }
+          if (syncResult.syncedHash && syncResult.syncedHash !== currentVideoHash) {
+            setCurrentVideoHash(syncResult.syncedHash);
           }
-        } catch (groqErr) {
-          console.warn(`Groq API warning cho video "${clip.fileName}":`, groqErr);
+          if (
+            syncResult.syncedUrl &&
+            syncResult.syncedUrl !== externalVideoUrl &&
+            !syncResult.syncedUrl.startsWith("blob:")
+          ) {
+            const authorizedSyncUrl = await resolveProtectedStreamUrl(syncResult.syncedUrl);
+            setExternalVideoUrl(authorizedSyncUrl);
+          }
+          const res = syncResult.response;
+          if (
+            res.source === "api" &&
+            res.data?.status === "SUCCESS" &&
+            res.data?.segmentsData?.segments &&
+            res.data.segmentsData.segments.length > 0
+          ) {
+            clipSegments = res.data.segmentsData.segments;
+            clipSentences = res.data.transcript?.sentences || [];
+          } else if (res.status !== undefined) {
+            backendHttpError = res.error || `Backend AI trả về lỗi HTTP ${res.status}`;
+          }
+        } catch (backendErr) {
+          console.warn(`Backend AI warning cho video "${clip.fileName}":`, backendErr);
         }
+
+        if (clipSegments.length === 0 && backendHttpError) {
+          setProgressPercent(100);
+          setProgressError(backendHttpError);
+          setProgressActionText("Phân tích AI trên Backend gặp lỗi.");
+          showToast("error", `❌ Lỗi phân tích AI: ${backendHttpError}`);
+          return;
+        }
+
+        // 2. Dự phòng: Nếu Backend offline và KHÔNG bật forceRefresh, kiểm tra cache trong thư viện video (videoLibrary)
+        if (clipSegments.length === 0 && !shouldForce && data.mode !== "raw") {
+          const matchedLib = libVideos.find(
+            (v) =>
+              (v.name && v.name.toLowerCase() === clip.fileName.toLowerCase()) ||
+              (v.lesson && v.lesson.toLowerCase() === clip.title.toLowerCase()) ||
+              (v.title && v.title.toLowerCase() === clip.title.toLowerCase())
+          );
+
+          if (matchedLib?.transcript?.sentences && matchedLib.transcript.sentences.length > 0) {
+            clipSentences = matchedLib.transcript.sentences;
+            clipSegments = matchedLib.segments && matchedLib.segments.length > 0 ? matchedLib.segments : [];
+          }
+        }
+
+        // 3. Dự phòng: Gọi Groq Whisper / file transcript API (/api/groq) nếu vẫn chưa có phân đoạn
+        if (clipSegments.length === 0) {
+          try {
+            const groqFormData = new FormData();
+            groqFormData.append("videoName", clip.fileName);
+            groqFormData.append("lesson", clip.title);
+            if (shouldForce) groqFormData.append("force", "true");
+            if (currentVideoHash) groqFormData.append("hash", currentVideoHash);
+            if (videoUrlToSend) groqFormData.append("url", videoUrlToSend);
+            const localBlob = await getVideoBlob(clip.fileName);
+            if (localBlob) {
+              groqFormData.append("file", localBlob, clip.fileName);
+            }
+
+            const groqResp = await fetch("/api/groq", {
+              method: "POST",
+              body: groqFormData,
+            });
+
+            if (groqResp.ok) {
+              const groqJson = await groqResp.json();
+              if (groqJson.segmentsData?.segments && groqJson.segmentsData.segments.length > 0) {
+                clipSegments = groqJson.segmentsData.segments;
+              }
+              if (clipSentences.length === 0 && groqJson.transcript?.sentences && groqJson.transcript.sentences.length > 0) {
+                clipSentences = groqJson.transcript.sentences;
+              }
+            }
+          } catch (groqErr) {
+            console.warn(`Groq API warning cho video "${clip.fileName}":`, groqErr);
+          }
+        }
+
+        // Tự động sinh phân đoạn cho clip nếu chưa có (target 360s, max 420s mỗi đoạn)
+        if (clipSegments.length === 0) {
+          const numSecs = Math.max(1, Math.ceil(clipDur / 360));
+          const step = Number((clipDur / numSecs).toFixed(1));
+          let cStart = 0;
+          for (let s = 1; s <= numSecs; s++) {
+            const cEnd = s === numSecs ? clipDur : Number((cStart + step).toFixed(1));
+            const secTopic = s === 1 ? `Khởi đầu: ${clip.title}` : s === numSecs ? `Tổng kết: ${clip.title}` : `Phần ${s}: ${clip.title}`;
+            const cleanSlug = slugify(secTopic);
+            clipSegments.push({
+              id: `seg_${Date.now()}_${i}_${s}`,
+              section_no: s,
+              section: `0${s}_Doan_${s}`,
+              topic_no: s,
+              topic: secTopic,
+              slug: cleanSlug,
+              start_id: `S${String(s).padStart(4, "0")}`,
+              end_id: `S${String(s).padStart(4, "0")}`,
+              start: cStart,
+              end: cEnd,
+              parts: recalculateParts(cStart, cEnd, `0${s}_Doan_${s}`, s, cleanSlug),
+            });
+            cStart = cEnd;
+          }
+        }
+
+        analyzedClipsData.push({
+          clip,
+          segments: clipSegments,
+          sentences: clipSentences,
+        });
       }
 
-      // Tự động sinh phân đoạn cho clip nếu chưa có (target 360s, max 420s mỗi đoạn)
-      if (clipSegments.length === 0) {
-        const numSecs = Math.max(1, Math.ceil(clipDur / 360));
-        const step = Number((clipDur / numSecs).toFixed(1));
-        let cStart = 0;
-        for (let s = 1; s <= numSecs; s++) {
-          const cEnd = s === numSecs ? clipDur : Number((cStart + step).toFixed(1));
-          const secTopic = s === 1 ? `Khởi đầu: ${clip.title}` : s === numSecs ? `Tổng kết: ${clip.title}` : `Phần ${s}: ${clip.title}`;
-          const cleanSlug = slugify(secTopic);
-          clipSegments.push({
-            id: `seg_${Date.now()}_${i}_${s}`,
-            section_no: s,
-            section: `0${s}_Doan_${s}`,
-            topic_no: s,
-            topic: secTopic,
+      // 5. Offset toàn bộ câu thoại và phân đoạn theo mốc thời gian nối tiếp trên Timeline
+      const allSegments: Segment[] = [];
+      const allSentences: Sentence[] = [];
+      let cumulativeTopicNo = 1;
+      let cumulativeSentNo = 1;
+
+      for (let idx = 0; idx < analyzedClipsData.length; idx++) {
+        const { clip, segments, sentences } = analyzedClipsData[idx];
+        const offset = clip.startOffset;
+        const isAppended = idx > 0;
+        const videoIndex = idx + 1;
+
+        // Offset câu thoại
+        for (const sent of sentences) {
+          const sentStart = Number((offset + (sent.start >= 0 ? sent.start : 0)).toFixed(1));
+          const sentEnd = Number((offset + Math.max(sent.start + 0.5, sent.end)).toFixed(1));
+          allSentences.push({
+            id: `S${String(cumulativeSentNo++).padStart(4, "0")}`,
+            start: sentStart,
+            end: sentEnd,
+            text: sent.text,
+          });
+        }
+
+        // Offset phân đoạn
+        for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+          const seg = segments[sIdx];
+          const segStart = Number((offset + (seg.start >= 0 ? seg.start : 0)).toFixed(1));
+          const segEnd = Number((offset + (seg.end > seg.start ? seg.end : clip.duration)).toFixed(1));
+          const topicNo = cumulativeTopicNo++;
+          const secFolder = `0${videoIndex}_${slugify(clip.title)}`;
+          const cleanSlug = seg.slug || slugify(seg.topic || `muc-${topicNo}`);
+
+          allSegments.push({
+            ...seg,
+            id: `seg_ai_${Date.now()}_${idx}_${sIdx}`,
+            topic_no: topicNo,
+            section_no: seg.section_no || (sIdx + 1),
+            section: seg.section || secFolder,
+            topic: seg.topic,
             slug: cleanSlug,
-            start_id: `S${String(s).padStart(4, "0")}`,
-            end_id: `S${String(s).padStart(4, "0")}`,
-            start: cStart,
-            end: cEnd,
-            parts: recalculateParts(cStart, cEnd, `0${s}_Doan_${s}`, s, cleanSlug),
+            start: segStart,
+            end: segEnd,
+            parts: recalculateParts(segStart, segEnd, secFolder, topicNo, cleanSlug),
+            videoTitle: clip.title,
+            videoIndex: videoIndex,
+            isAppended: isAppended,
           });
-          cStart = cEnd;
         }
-      }
 
-      analyzedClipsData.push({
-        clip,
-        segments: clipSegments,
-        sentences: clipSentences,
-      });
-    }
-
-    // 5. Offset toàn bộ câu thoại và phân đoạn theo mốc thời gian nối tiếp trên Timeline
-    const allSegments: Segment[] = [];
-    const allSentences: Sentence[] = [];
-    let cumulativeTopicNo = 1;
-    let cumulativeSentNo = 1;
-
-    for (let idx = 0; idx < analyzedClipsData.length; idx++) {
-      const { clip, segments, sentences } = analyzedClipsData[idx];
-      const offset = clip.startOffset;
-      const isAppended = idx > 0;
-      const videoIndex = idx + 1;
-
-      // Offset câu thoại
-      for (const sent of sentences) {
-        const sentStart = Number((offset + (sent.start >= 0 ? sent.start : 0)).toFixed(1));
-        const sentEnd = Number((offset + Math.max(sent.start + 0.5, sent.end)).toFixed(1));
-        allSentences.push({
-          id: `S${String(cumulativeSentNo++).padStart(4, "0")}`,
-          start: sentStart,
-          end: sentEnd,
-          text: sent.text,
-        });
-      }
-
-      // Offset phân đoạn
-      for (let sIdx = 0; sIdx < segments.length; sIdx++) {
-        const seg = segments[sIdx];
-        const segStart = Number((offset + (seg.start >= 0 ? seg.start : 0)).toFixed(1));
-        const segEnd = Number((offset + (seg.end > seg.start ? seg.end : clip.duration)).toFixed(1));
-        const topicNo = cumulativeTopicNo++;
-        const secFolder = `0${videoIndex}_${slugify(clip.title)}`;
-        const cleanSlug = seg.slug || slugify(seg.topic || `muc-${topicNo}`);
-
-        allSegments.push({
-          ...seg,
-          id: `seg_ai_${Date.now()}_${idx}_${sIdx}`,
-          topic_no: topicNo,
-          section_no: seg.section_no || (sIdx + 1),
-          section: seg.section || secFolder,
-          topic: seg.topic,
-          slug: cleanSlug,
-          start: segStart,
-          end: segEnd,
-          parts: recalculateParts(segStart, segEnd, secFolder, topicNo, cleanSlug),
-          videoTitle: clip.title,
-          videoIndex: videoIndex,
-          isAppended: isAppended,
-        });
-      }
-
-      // Lưu phân đoạn và transcript riêng lẻ của từng video vào videoLibrary
-      updateVideoSegmentsInLibrary(clip.fileName, segments);
-      const libItem: VideoLibraryItem = {
-        id: `vid_lib_${clip.id}`,
-        name: clip.fileName,
-        lesson: clip.title,
-        title: clip.title,
-        url: clip.url,
-        duration: clip.duration,
-        status: "edited",
-        statusLabel: "Đã phân tích AI",
-        category: idx === 0 ? "Video chính" : "Video nối tiếp",
-        segmentsCount: segments.length,
-        updatedAt: new Date().toLocaleTimeString("vi-VN"),
-        segments: segments,
-        transcript: {
-          video: clip.fileName,
+        // Lưu phân đoạn và transcript riêng lẻ của từng video vào videoLibrary
+        updateVideoSegmentsInLibrary(clip.fileName, segments);
+        const libItem: VideoLibraryItem = {
+          id: `vid_lib_${clip.id}`,
+          videoId: clip.videoId,
+          name: clip.fileName,
+          lesson: clip.title,
+          title: clip.title,
+          url: clip.url,
           duration: clip.duration,
-          sentences: sentences,
-        },
-      };
-      saveVideoToLibrary(libItem);
-    }
-
-    const calculatedTotal = clipsToAnalyze.reduce((sum, c) => Math.max(sum, c.endOffset), 0) || totalSecs;
-    const normalizedSegs = normalizeContiguousSegments(allSegments, calculatedTotal);
-
-    setData((prev) => ({
-      ...prev,
-      mode: "analyzed",
-      reviewed: false,
-      segments: normalizedSegs,
-    }));
-
-    setTranscript({
-      video: data.video,
-      duration: calculatedTotal,
-      sentences: allSentences,
-    });
-
-    if (normalizedSegs.length > 0) {
-      setActiveSegmentId(normalizedSegs[0].id);
-    }
-
-    // BẮT BUỘC: Phải có câu thoại thực tế từ âm thanh video mới coi là PASS!
-    if (allSentences.length === 0) {
-      clearInterval(ticker);
-      if (progressTimerRef.current) {
-        clearInterval(progressTimerRef.current);
-        progressTimerRef.current = null;
+          status: "edited",
+          statusLabel: "Đã phân tích AI",
+          category: idx === 0 ? "Video chính" : "Video nối tiếp",
+          segmentsCount: segments.length,
+          updatedAt: new Date().toLocaleTimeString("vi-VN"),
+          segments: segments,
+          transcript: {
+            video: clip.fileName,
+            duration: clip.duration,
+            sentences: sentences,
+          },
+        };
+        saveVideoToLibrary(libItem);
       }
-      setIsAnalyzing(false);
-      setProgressPercent(100);
-      setProgressError("Phân tích không đạt yêu cầu: Chưa trích xuất được câu thoại nào từ âm thanh video!");
-      setProgressActionText("Chưa có câu thoại (0 câu).");
+
+      const calculatedTotal = clipsToAnalyze.reduce((sum, c) => Math.max(sum, c.endOffset), 0) || totalSecs;
+      const normalizedSegs = normalizeContiguousSegments(allSegments, calculatedTotal);
+
+      setData((prev) => ({
+        ...prev,
+        mode: "analyzed",
+        reviewed: false,
+        segments: normalizedSegs,
+      }));
+
+      setTranscript({
+        video: data.video,
+        duration: calculatedTotal,
+        sentences: allSentences,
+      });
+
+      if (normalizedSegs.length > 0) {
+        setActiveSegmentId(normalizedSegs[0].id);
+      }
+
+      setVideoLibrary(getLibraryVideos());
+      setLibraryCards(syncLibraryCardsFromLibrary(getLibraryVideos()));
+      setUndoStack([]);
+      setRedoStack([]);
+      finalizeAnalysisSuccess(normalizedSegs.length, allSentences.length);
+
       showToast(
-        "error",
-        "❌ AI chưa trích xuất được câu thoại nào từ âm thanh video!"
+        "success",
+        `✓ AI đã hoàn tất phân tích lời thoại và phân đoạn cho toàn bộ ${clipsToAnalyze.length} video (${normalizedSegs.length} phân đoạn, ${allSentences.length} câu thoại)!`
       );
-      return;
+    } catch (err) {
+      console.error("Lỗi trong quá trình phân tích AI:", err);
+      setProgressError(err instanceof Error ? err.message : "Đã có lỗi xảy ra khi phân tích AI");
+      showToast("error", `Lỗi phân tích AI: ${err instanceof Error ? err.message : "Thất bại"}`);
+    } finally {
+      if (progressTimerRef.current) clearInterval(progressTimerRef.current);
+      if (analyzeTickerRef.current) clearInterval(analyzeTickerRef.current);
+      progressTimerRef.current = null;
+      analyzeTickerRef.current = null;
+      setIsAnalyzing(false);
     }
-
-    setVideoLibrary(getLibraryVideos());
-    setLibraryCards(syncLibraryCardsFromLibrary(getLibraryVideos()));
-    setUndoStack([]);
-    setRedoStack([]);
-    finalizeAnalysisSuccess(normalizedSegs.length, allSentences.length);
-
-    showToast(
-      "success",
-      `✓ AI đã hoàn tất phân tích lời thoại và phân đoạn cho toàn bộ ${clipsToAnalyze.length} video (${normalizedSegs.length} phân đoạn, ${allSentences.length} câu thoại)!`
-    );
   }, [joinedVideos, data, externalVideoUrl, currentVideoHash, showToast]);
 
   const handleStartAnalyzeAI = useCallback(() => {
@@ -1578,8 +1763,8 @@ export default function Home() {
       const appendDuration = Math.max(
         1,
         ("duration" in videoToAppend ? videoToAppend.duration : undefined) ||
-          ("durationSeconds" in videoToAppend ? videoToAppend.durationSeconds : undefined) ||
-          60
+        ("durationSeconds" in videoToAppend ? videoToAppend.durationSeconds : undefined) ||
+        60
       );
       const offset = Number(currentDuration.toFixed(1));
 
@@ -1587,8 +1772,8 @@ export default function Home() {
         ("segments" in videoToAppend && videoToAppend.segments && videoToAppend.segments.length > 0)
           ? videoToAppend.segments
           : ("segmentsData" in videoToAppend && videoToAppend.segmentsData?.segments && videoToAppend.segmentsData.segments.length > 0)
-          ? videoToAppend.segmentsData.segments
-          : [];
+            ? videoToAppend.segmentsData.segments
+            : [];
 
       let newAppendedSegments: Segment[] = [];
       const vName = ("fileName" in videoToAppend ? videoToAppend.fileName : videoToAppend.name) || "video";
@@ -1699,6 +1884,7 @@ export default function Home() {
         }
       }
 
+
       if (appendTranscript?.sentences && appendTranscript.sentences.length > 0) {
         const existingCount = transcript?.sentences?.length || 0;
         const shifted = appendTranscript.sentences.map((sent, idx) => ({
@@ -1762,7 +1948,7 @@ export default function Home() {
                 });
               }
             }
-          } catch {}
+          } catch { }
         })();
       }
 
@@ -1775,6 +1961,7 @@ export default function Home() {
       // Đảm bảo video nối tiếp được lưu bền vững vào thư viện video (F5 không mất)
       const libItem: VideoLibraryItem = {
         id: `vid_${Date.now()}`,
+        videoId: videoToAppend.videoId,
         name: vName,
         lesson: vTitle,
         title: vTitle,
@@ -1800,141 +1987,151 @@ export default function Home() {
     [data, totalDuration, transcript, joinedVideos, handleSeek, showToast]
   );
 
-  // Mở riêng hoặc chuyển tới một video từ cột Thư viện video
+  // Mở riêng hoặc chuyển tới một video từ cột Thư viện video hoặc Drawer
   const handleSelectLibraryCard = useCallback(
-    (card: LibraryVideoCard) => {
-      const validUrl = resolvePlayableVideoUrl(card.url, card.fileName);
-      setExternalVideoUrl(validUrl);
+    async (card: LibraryVideoCard) => {
+      // 1. Tìm nguồn video phát được chính xác cho card.fileName (ưu tiên blob trong IndexedDB)
+      let playableUrl: string | null = null;
+      try {
+        const blob = await getVideoBlob(card.fileName);
+        if (blob) {
+          playableUrl = URL.createObjectURL(blob);
+        }
+      } catch { }
 
-      const cleanStem = (s: string) =>
-        (s || "").toLowerCase().trim().replace(/\.[^/.]+$/, "").replace(/[\s_\(\)\-]+/g, "");
+      if (!playableUrl) {
+        playableUrl = await resolveProtectedStreamUrl(
+          resolvePlayableVideoUrl(card.url, card.fileName)
+        );
+      }
 
-      const isMatchingVideo = (name1?: string, name2?: string) => {
-        if (!name1 || !name2) return false;
-        const n1 = name1.toLowerCase().trim();
-        const n2 = name2.toLowerCase().trim();
-        if (n1 === n2) return true;
-        const s1 = cleanStem(n1);
-        const s2 = cleanStem(n2);
-        return s1 === s2;
-      };
-
-      // 1. Kiểm tra xem video này đã có trong danh sách nối tiếp (joinedVideos) chưa
-      const existingClipIndex = joinedVideos.findIndex(
-        (v) =>
-          isMatchingVideo(v.fileName, card.fileName) ||
-          isMatchingVideo(v.title, card.title) ||
-          isMatchingVideo(v.fileName, card.title) ||
-          isMatchingVideo(v.title, card.fileName)
+      setExternalVideoUrl(playableUrl);
+      setCurrentVideoHash(
+        extractSha256FromStreamUrl(card.url) ||
+          extractSha256FromStreamUrl(playableUrl) ||
+          ""
       );
 
-      if (existingClipIndex >= 0) {
-        // Video này đã nằm trong timeline nối tiếp -> Tua thẳng đến vị trí bắt đầu của video đó!
-        const targetClip = joinedVideos[existingClipIndex];
-        const segInClip = data.segments.find(
-          (s) => s.start >= targetClip.startOffset && s.start < targetClip.endOffset
-        );
-        const seekTime = segInClip ? segInClip.start : targetClip.startOffset;
-        handleSeek(seekTime);
-        if (segInClip) {
-          setActiveSegmentId(segInClip.id);
-        }
-        setIsPlaying(true);
-        showToast("success", `Đang chuyển tới Video ${existingClipIndex + 1}: "${targetClip.title}"`);
-        return;
-      }
+      // 2. Tải transcript và segments riêng biệt cho video này
+      let activeTranscript: TranscriptData | undefined = card.transcript;
+      let fetchedSegments: Segment[] | undefined = undefined;
 
-      if (card.fileName === data.video) {
-        // Đang ở video này -> Bật phát video ngay lập tức và đảm bảo đường dẫn nguồn video chuẩn
-        setJoinedVideos((prev) => {
-          if (prev.length > 0 && prev[0].fileName === card.fileName) {
-            return [{ ...prev[0], url: validUrl }, ...prev.slice(1)];
+      if (!activeTranscript || !activeTranscript.sentences || activeTranscript.sentences.length === 0) {
+        try {
+          const formData = new FormData();
+          formData.append("videoName", card.fileName);
+          formData.append("lesson", card.title);
+          const res = await fetch("/api/groq", { method: "POST", body: formData });
+          if (res.ok) {
+            const groqData = await res.json();
+            if (groqData.transcript?.sentences && groqData.transcript.sentences.length > 0) {
+              activeTranscript = groqData.transcript;
+              if (groqData.segmentsData?.segments && groqData.segmentsData.segments.length > 0) {
+                fetchedSegments = groqData.segmentsData.segments;
+              }
+            }
           }
-          return [
-            {
-              id: card.id,
-              title: card.title,
-              fileName: card.fileName,
-              url: validUrl,
-              duration: card.durationSeconds || 535,
-              startOffset: 0,
-              endOffset: card.durationSeconds || 535,
-            },
-          ];
-        });
-        setCurrentTime(0);
-        setIsPlaying(true);
-        showToast("success", `Đang phát video: "${card.title}"`);
-      } else {
-        // Chuyển sang dự án video mới
-        const rawSegments = card.segments && card.segments.length > 0 ? card.segments : [];
-        const dur = card.durationSeconds > 0 ? card.durationSeconds : 120;
-
-        let targetSegments: Segment[] = [];
-        if (rawSegments.length > 0) {
-          targetSegments = rawSegments;
-        } else {
-          targetSegments = [
-            {
-              id: `seg_${Date.now()}_raw`,
-              section_no: 1,
-              section: "01_VideoGoc",
-              topic_no: 1,
-              topic: card.title,
-              slug: slugify(card.title),
-              start_id: "s001",
-              end_id: "s001",
-              start: 0,
-              end: dur,
-              parts: [
-                {
-                  part: 1,
-                  start: 0,
-                  end: dur,
-                  file: `01_VideoGoc/01_${slugify(card.title)}.mp4`,
-                },
-              ],
-            },
-          ];
+        } catch (e) {
+          console.warn("Không thể tải transcript từ /api/groq cho card:", e);
         }
-
-        setUndoStack((prev) => [...prev.slice(-30), data.segments]);
-        setRedoStack([]);
-
-        setData({
-          video: card.fileName,
-          lesson: card.title,
-          mode: card.segments && card.segments.length > 1 ? "analyzed" : "raw",
-          reviewed: false,
-          segments: targetSegments,
-        });
-
-        setJoinedVideos([
-          {
-            id: card.id || `clip_${Date.now()}`,
-            title: card.title,
-            fileName: card.fileName,
-            url: validUrl,
-            duration: dur,
-            startOffset: 0,
-            endOffset: dur,
-          },
-        ]);
-
-        if (card.transcript) {
-          setTranscript(card.transcript);
-        } else {
-          setTranscript(undefined);
-        }
-
-        setActiveSegmentId(targetSegments[0].id);
-        setCurrentTime(0);
-        setIsPlaying(true);
-
-        showToast("success", `Đang mở và phát: ${card.title} (${card.durationStr})`);
       }
+
+      const dur = card.durationSeconds > 0 ? card.durationSeconds : (activeTranscript?.duration || 120);
+
+      // 3. Chuẩn bị phân đoạn
+      let targetSegments: Segment[] = [];
+      if (fetchedSegments && fetchedSegments.length > 0) {
+        targetSegments = fetchedSegments;
+      } else if (card.segments && card.segments.length > 0) {
+        targetSegments = card.segments;
+      } else if (activeTranscript?.sentences && activeTranscript.sentences.length > 0) {
+        targetSegments = generateSegmentsFromSentences(
+          activeTranscript.sentences,
+          dur,
+          card.fileName,
+          card.title
+        );
+      } else {
+        targetSegments = [
+          {
+            id: `seg_${Date.now()}_raw`,
+            section_no: 1,
+            section: "01_VideoGoc",
+            topic_no: 1,
+            topic: card.title,
+            slug: slugify(card.title),
+            start_id: "s001",
+            end_id: "s001",
+            start: 0,
+            end: dur,
+            parts: [
+              {
+                part: 1,
+                start: 0,
+                end: dur,
+                file: `01_VideoGoc/01_${slugify(card.title)}.mp4`,
+              },
+            ],
+          },
+        ];
+      }
+
+      setUndoStack((prev) => [...prev.slice(-30), data.segments]);
+      setRedoStack([]);
+      setCheckedTimelineIds([]);
+      setCurrentVideoId(card.videoId);
+
+      setData({
+        videoId: card.videoId,
+        video: card.fileName,
+        lesson: card.title,
+        mode: targetSegments.length > 1 ? "analyzed" : "raw",
+        reviewed: false,
+        segments: targetSegments,
+      });
+
+      setJoinedVideos([
+        {
+          id: card.id || `clip_${Date.now()}`,
+          videoId: card.videoId,
+          title: card.title,
+          fileName: card.fileName,
+          url: playableUrl,
+          duration: dur,
+          startOffset: 0,
+          endOffset: dur,
+        },
+      ]);
+
+      setTranscript(activeTranscript);
+      setActiveSegmentId(targetSegments[0]?.id || "seg_01");
+      setCurrentTime(0);
+      setIsPlaying(true);
+
+      // Cập nhật lại thư viện video với transcript & segments chuẩn đã sửa lỗi
+      updateVideoSegmentsInLibrary(card.fileName, targetSegments);
+      const updatedLib = saveVideoToLibrary({
+        id: card.id,
+        videoId: card.videoId,
+        name: card.fileName,
+        lesson: card.title,
+        title: card.title,
+        url: playableUrl,
+        duration: dur,
+        status: targetSegments.length > 1 ? "edited" : "added",
+        statusLabel: targetSegments.length > 1 ? "Đã phân tích AI" : "Chưa phân tích",
+        category: "Video thư viện",
+        segmentsCount: targetSegments.length,
+        segments: targetSegments,
+        transcript: activeTranscript,
+        updatedAt: new Date().toLocaleTimeString("vi-VN"),
+      });
+      setVideoLibrary(updatedLib);
+      setLibraryCards(syncLibraryCardsFromLibrary(updatedLib));
+
+      showToast("success", `Đang mở và phát: ${card.title} (${formatTime(dur)})`);
     },
-    [data.video, data.segments, joinedVideos, handleSeek, showToast]
+    [data.segments, showToast]
   );
 
   // Xử lý khi người dùng chọn một video trong Thư viện Video Drawer
@@ -1942,6 +2139,7 @@ export default function Home() {
     (video: VideoLibraryItem) => {
       const card: LibraryVideoCard = {
         id: video.id,
+        videoId: video.videoId,
         title: video.title || video.lesson || video.name,
         fileName: video.name,
         durationStr: formatTime(video.duration),
@@ -1959,49 +2157,15 @@ export default function Home() {
   );
 
   // Gộp 2 phân đoạn liền kề theo đề xuất của Trợ lý AI
-  const handleMergeSegments = useCallback(
-    (segIdx1: number, segIdx2: number) => {
-      setData((prev) => {
-        if (segIdx1 < 0 || segIdx2 >= prev.segments.length || segIdx1 >= segIdx2) {
-          return prev;
-        }
-        const s1 = prev.segments[segIdx1];
-        const s2 = prev.segments[segIdx2];
-
-        // Gộp s1 và s2 thành một đoạn kéo dài từ s1.start đến s2.end
-        const mergedSeg: Segment = {
-          ...s1,
-          id: `${s1.id}_merged`,
-          topic: `${s1.topic} & ${s2.topic}`,
-          slug: slugify(`${s1.slug}-${s2.slug}`),
-          end: s2.end,
-          parts: recalculateParts(
-            s1.start,
-            s2.end,
-            s1.section,
-            s1.topic_no,
-            slugify(`${s1.slug}-${s2.slug}`)
-          ),
-        };
-
-        const newSegments = [...prev.segments];
-        newSegments.splice(segIdx1, 2, mergedSeg);
-
-        // Đánh lại số thứ tự topic_no
-        const renumbered = newSegments.map((seg, idx) => ({
-          ...seg,
-          topic_no: idx + 1,
-        }));
-
-        return {
-          ...prev,
-          segments: renumbered,
-        };
-      });
-      showToast("success", "✓ Đã gộp thành công 2 phân đoạn trên timeline!");
-    },
-    [showToast]
-  );
+  const handleMergeSegments = (segIdx1: number, segIdx2: number) => {
+    if (segIdx1 < 0 || segIdx2 >= data.segments.length || segIdx1 >= segIdx2) {
+      return;
+    }
+    const s1 = data.segments[segIdx1];
+    const s2 = data.segments[segIdx2];
+    if (!s1 || !s2) return;
+    handleMergeSelectedClips([s1, s2]);
+  };
 
   if (!isSessionLoaded) {
     return (
@@ -2031,11 +2195,12 @@ export default function Home() {
         isSaving={isSaving}
         isDemo={isDemo}
         themeColor={themeBgColor}
+        selectedExportCount={validCheckedTimelineIds.length}
         onThemeColorChange={handleThemeColorChange}
         onRefreshFromBackend={handleRefreshFromBackend}
         onExport={handleExportJson}
         onSave={handleSaveProject}
-        onRender={handleOpenExportModal}
+        onRender={handleOpenExport}
         onOpenAddVideo={() => setIsAddVideoOpen(true)}
         onAnalyzeAI={handleStartAnalyzeAI}
         onReAnalyzeAI={handleReAnalyzeAI}
@@ -2151,10 +2316,10 @@ export default function Home() {
         {notification && (
           <div
             className={`absolute top-4 right-4 z-50 p-3 rounded-xl border flex items-center gap-2.5 text-xs shadow-2xl backdrop-blur-md animate-in fade-in duration-200 ${notification.type === "success"
-                ? "bg-white border-emerald-300 text-emerald-800"
-                : notification.type === "error"
-                  ? "bg-white border-rose-300 text-rose-800"
-                  : "bg-white border-indigo-300 text-indigo-900"
+              ? "bg-white border-emerald-300 text-emerald-800"
+              : notification.type === "error"
+                ? "bg-white border-rose-300 text-rose-800"
+                : "bg-white border-indigo-300 text-indigo-900"
               }`}
           >
             {notification.type === "success" ? (
@@ -2186,12 +2351,15 @@ export default function Home() {
         isMuted={isMuted}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
+        checkedSegmentIds={validCheckedTimelineIds}
+        onCheckedSegmentIdsChange={setCheckedTimelineIds}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onTogglePlay={() => setIsPlaying(!isPlaying)}
         onSeek={handleSeek}
         onSelectSegment={(id) => setActiveSegmentId(id)}
         onUpdateSegments={handleUpdateSegments}
+        onMergeSelectedClips={handleMergeSelectedClips}
         onVolumeChange={setVolume}
         onToggleMute={handleToggleMute}
         onOpenSegmentDetail={handleOpenSegmentDetail}
@@ -2264,9 +2432,27 @@ export default function Home() {
         outputDirectory={renderedOutputDir}
         totalRendered={totalRenderedCount}
         segments={data.segments}
-        onClose={() => setIsProgressModalOpen(false)}
+        isSelectingSegments={isSelectingExportSegments}
+        onStartSelectedExport={handleStartSelectedExport}
+        onClose={() => {
+          // Clip đã cắt/gộp chỉ cần tồn tại trong lúc bảng kết quả còn mở.
+          // Đóng bảng thì dọn luôn để `output/` không phình ra sau mỗi lần xuất.
+          if (!isRendering) {
+            const mergedFile = renderedClips.find((c) => (c.path || "").startsWith("combined/"))?.path;
+            if (mergedFile) {
+              void deleteExportDirectory(mergedFile);
+            }
+            if (renderedOutputDir && renderedOutputDir.replace(/\\/g, "/").replace(/\/+$/, "") !== "output/combined") {
+              void deleteExportDirectory(renderedOutputDir);
+            }
+            setRenderedClips([]);
+            setRenderedOutputDir("");
+            setTotalRenderedCount(0);
+          }
+          setIsProgressModalOpen(false);
+          setIsSelectingExportSegments(false);
+        }}
         onExportJson={handleExportJson}
-        onStartRender={handleStartRender}
       />
     </div>
   );

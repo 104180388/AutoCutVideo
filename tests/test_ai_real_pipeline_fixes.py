@@ -233,10 +233,14 @@ def test_refine_transcript_splits_overmerged_multi_sentence_item():
     assert result.sentences[2].end <= result.sentences[3].start + 0.01
 
 
-def test_model_priority_matches_week2_branch(monkeypatch):
+def test_model_priority_matches_week2_branch(monkeypatch, tmp_path):
     """Spec mới: bỏ hoàn toàn 2 model openai/gpt-oss-* của Groq; ưu tiên Google Gemini (flash-lite đầu) và giữ Qwen Groq làm dự phòng cuối."""
     import backend.ai.config_loader as config_mod
     import backend.ai.transcript_refiner as refiner_mod
+
+    # Cách ly file "sức khoẻ model" trên đĩa: sau khi chạy thật, cache/gemini_model_health.json
+    # có thể đánh dấu model chết và đổi thứ tự ưu tiên -> test phải chạy trên trạng thái sạch.
+    monkeypatch.setattr(refiner_mod, "MODEL_HEALTH_FILE", tmp_path / "gemini_model_health.json", raising=False)
 
     expected_gemini = [
         "gemini-3.5-flash-lite",
@@ -424,4 +428,35 @@ def test_segment_transcript_shifts_dangling_connector_out_of_topic_end():
     assert segs[0]["end"] == 40.0
     assert segs[1]["start_id"] == "S0002"
     assert segs[1]["start"] == 40.0
+
+
+def test_gemini_health_cache_skips_504_dead_gemini_without_displacing_segment_llm_or_groq(monkeypatch, tmp_path):
+    """Kết hợp health cache 504 của develop với kiến trúc mới: chỉ lọc/ưu tiên trong nhóm Gemini, giữ nguyên SEGMENT_LLM đầu và Groq Qwen cuối."""
+    import backend.ai.transcript_refiner as refiner_mod
+
+    health_path = tmp_path / "gemini_model_health.json"
+    monkeypatch.setattr(refiner_mod, "MODEL_HEALTH_FILE", health_path, raising=False)
+    monkeypatch.setattr(refiner_mod.default_ai_config, "gemini_model", "gemini-3.5-flash-lite", raising=False)
+    monkeypatch.setattr(refiner_mod.default_ai_config, "groq_fallback_model", "qwen/qwen3.8-27b", raising=False)
+    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: object())
+
+    # Giả lập gemini-3.5-flash-lite vừa bị 504 và gemini-3.5-flash đang khỏe
+    refiner_mod._mark_model_dead("gemini-3.5-flash-lite")
+    refiner_mod._mark_model_healthy("gemini-3.5-flash")
+
+    refiner = TranscriptRefiner(
+        api_key="fake-gemini-key",
+        groq_api_key="gsk_fake_key",
+        segment_llm_api_key="sk_seg_key",
+        segment_llm_api_url="https://api.xah.io/v1/chat/completions",
+        segment_llm_model="pandaka/deepseek-v4.1-flash-1017",
+    )
+
+    assert "gemini-3.5-flash-lite" not in refiner.refine_models_to_try
+    assert refiner.refine_models_to_try[0] == "gemini-3.5-flash"
+    assert refiner.refine_models_to_try[-1] == "qwen/qwen3.8-27b"
+    assert refiner.segment_models_to_try[0] == "pandaka/deepseek-v4.1-flash-1017"
+    assert refiner.segment_models_to_try[1] == "gemini-3.5-flash"
+    assert refiner.segment_models_to_try[-1] == "qwen/qwen3.8-27b"
+
 

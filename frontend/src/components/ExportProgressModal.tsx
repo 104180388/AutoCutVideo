@@ -12,12 +12,17 @@ import {
   Archive,
   FileJson,
   Loader2,
-  CheckSquare,
-  Square,
-  RefreshCw,
+  Check,
 } from "lucide-react";
-import { RenderedClipItem, getDownloadClipUrl, getDownloadZipUrl } from "@/lib/api";
 import { Segment } from "@/types";
+import { formatTime } from "@/lib/utils";
+import {
+  RenderedClipItem,
+  resolveProtectedDownloadClipUrl,
+  resolveProtectedDownloadZipUrl,
+  resolveProtectedDownloadSelectedZipUrl,
+  triggerBrowserDownload,
+} from "@/lib/api";
 
 export type ProgressModalMode = "render" | "analyze";
 
@@ -39,12 +44,15 @@ interface ExportProgressModalProps {
   steps: ProgressStep[];
   error?: string | null;
   renderedClips?: RenderedClipItem[];
+  previewUrl?: string;
+  previewLabel?: string;
   outputDirectory?: string;
   totalRendered?: number;
   segments?: Segment[];
+  isSelectingSegments?: boolean;
+  onStartSelectedExport?: (selectedIds: string[], exportFormat: "separate" | "merged") => void;
   onClose: () => void;
   onExportJson?: () => void;
-  onStartRender?: (selectedSegments: Segment[]) => void;
   onCancel?: () => void;
 }
 
@@ -59,101 +67,97 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
   steps,
   error,
   renderedClips = [],
+  previewUrl,
+  previewLabel,
+  outputDirectory,
   totalRendered,
   segments = [],
+  isSelectingSegments = false,
+  onStartSelectedExport,
   onClose,
   onExportJson,
-  onStartRender,
 }) => {
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [hasStarted, setHasStarted] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [selectedIdsForExport, setSelectedIdsForExport] = useState<string[]>([]);
+  const [exportFormat, setExportFormat] = useState<"separate" | "merged">("separate");
+  const [downloadSelectedPaths, setDownloadSelectedPaths] = useState<string[]>([]);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const seenClipPathsRef = useRef<Set<string>>(new Set());
 
-  // Khởi tạo toàn bộ segment được chọn mặc định khi mở modal
   useEffect(() => {
-    if (isOpen && segments.length > 0) {
-      setSelectedIds(segments.map((s) => s.id));
-      if (!isRunning && renderedClips.length === 0) {
-        setHasStarted(false);
+    if (isOpen && isSelectingSegments) {
+      setSelectedIdsForExport(segments.map((s) => s.id));
+      setExportFormat("separate");
+    }
+  }, [isOpen, isSelectingSegments, segments]);
+
+  useEffect(() => {
+    if (renderedClips.length === 0) {
+      seenClipPathsRef.current.clear();
+      setDownloadSelectedPaths([]);
+      return;
+    }
+    const newlyAdded: string[] = [];
+    for (const clip of renderedClips) {
+      const p = clip.path || clip.file;
+      if (p && !seenClipPathsRef.current.has(p)) {
+        seenClipPathsRef.current.add(p);
+        newlyAdded.push(p);
       }
     }
-  }, [isOpen, segments, isRunning, renderedClips.length]);
-
-  const hasAutoDownloadedRef = useRef(false);
-
-  // Kích hoạt tải file an toàn trên trình duyệt chuẩn HTML5
-  const triggerBrowserDownload = (url: string, filename?: string) => {
-    if (typeof window === "undefined") return;
-    const link = document.createElement("a");
-    link.href = url;
-    if (filename) {
-      link.download = filename;
+    if (newlyAdded.length > 0) {
+      setDownloadSelectedPaths((prev) => [...prev, ...newlyAdded]);
     }
-    link.target = "_blank";
-    document.body.appendChild(link);
-    link.click();
-    setTimeout(() => {
-      if (document.body.contains(link)) {
-        document.body.removeChild(link);
-      }
-    }, 300);
-  };
+  }, [renderedClips]);
+
+  useEffect(() => {
+    if (copiedPath) {
+      const timer = setTimeout(() => setCopiedPath(false), 2500);
+      return () => clearTimeout(timer);
+    }
+  }, [copiedPath]);
+
+  if (!isOpen) return null;
 
   const isCompleted = !isRunning && !error && progressPercent >= 100;
   const isFailed = !isRunning && !!error;
-  const isSelecting = mode === "render" && !isRunning && !hasStarted && renderedClips.length === 0 && !error;
+  const isPickerActive = mode === "render" && isSelectingSegments;
 
-  // Tự động kích hoạt tải file về máy tính người dùng ngay khi cắt hoàn tất (Auto-Download on Finish)
-  useEffect(() => {
-    if (isCompleted && mode === "render" && renderedClips.length > 0 && !hasAutoDownloadedRef.current) {
-      hasAutoDownloadedRef.current = true;
-      if (renderedClips.length === 1) {
-        const clip = renderedClips[0];
-        triggerBrowserDownload(getDownloadClipUrl(clip.path || clip.file), clip.file);
-      } else {
-        const zipUrl = getDownloadZipUrl(lessonTitle || videoTitle);
-        const cleanName = (lessonTitle || videoTitle || "clips").replace(/[^a-zA-Z0-9_.-]/g, "_");
-        triggerBrowserDownload(zipUrl, `${cleanName}_exported_clips.zip`);
-      }
-    }
-    if (!isOpen) {
-      hasAutoDownloadedRef.current = false;
-    }
-  }, [isCompleted, mode, renderedClips, lessonTitle, videoTitle, isOpen]);
-
-  const handleToggleSegment = (id: string) => {
-    setSelectedIds((prev) =>
+  const toggleSegmentForExport = (id: string) => {
+    setSelectedIdsForExport((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   };
 
-  const handleToggleAll = () => {
-    if (selectedIds.length === segments.length) {
-      setSelectedIds([]);
-    } else {
-      setSelectedIds(segments.map((s) => s.id));
+  const toggleDownloadClipPath = (clipPath: string) => {
+    setDownloadSelectedPaths((prev) =>
+      prev.includes(clipPath) ? prev.filter((p) => p !== clipPath) : [...prev, clipPath]
+    );
+  };
+
+  const selectedDurationSum = segments
+    .filter((s) => selectedIdsForExport.includes(s.id))
+    .reduce((sum, s) => sum + Math.max(0, s.end - s.start), 0);
+
+  const handleCopyDir = () => {
+    if (outputDirectory) {
+      navigator.clipboard.writeText(outputDirectory);
+      setCopiedPath(true);
     }
   };
 
-  const handleStartRenderClick = () => {
-    const toRender = segments.filter((s) => selectedIds.includes(s.id));
-    if (toRender.length === 0) return;
-    setHasStarted(true);
-    if (onStartRender) {
-      onStartRender(toRender);
-    }
-  };
-
-  const handleDownloadZip = () => {
-    const url = getDownloadZipUrl(lessonTitle || videoTitle);
-    const cleanName = (lessonTitle || videoTitle || "clips").replace(/[^a-zA-Z0-9_.-]/g, "_");
+  const handleDownloadZip = async () => {
+    const lName = lessonTitle || videoTitle || "clips";
+    const pathsToZip =
+      downloadSelectedPaths.length > 0
+        ? downloadSelectedPaths
+        : renderedClips.map((c) => c.path || c.file).filter(Boolean);
+    const url =
+      pathsToZip.length > 0
+        ? await resolveProtectedDownloadSelectedZipUrl(lName, pathsToZip)
+        : await resolveProtectedDownloadZipUrl(lName);
+    const cleanName = lName.replace(/[^a-zA-Z0-9_.-]/g, "_");
     triggerBrowserDownload(url, `${cleanName}_exported_clips.zip`);
-  };
-
-  const formatTime = (secs: number) => {
-    if (isNaN(secs) || secs < 0) return "00:00";
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
   };
 
   const formatFileSize = (bytes?: number) => {
@@ -164,13 +168,8 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
-  const selectedSegments = segments.filter((s) => selectedIds.includes(s.id));
-  const totalSelectedSeconds = selectedSegments.reduce((acc, s) => acc + Math.max(0, s.end - s.start), 0);
-
-  if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs transition-opacity animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs transition-opacity animate-in fade-in duration-200">
       <div
         className="bg-white rounded-3xl shadow-2xl border border-slate-200/80 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh] transition-all transform scale-100"
         onClick={(e) => e.stopPropagation()}
@@ -194,11 +193,9 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
 
             <div>
               <h3 className="text-lg font-bold text-slate-900 leading-tight">
-                {isSelecting
-                  ? "Chọn đoạn đã cắt để tải về"
-                  : mode === "render"
-                  ? "Tiến độ xuất bản & Tải clip"
-                  : "Tiến độ phân tích AI"}
+                {mode === "render"
+                  ? "Tiến Độ Cắt Video & Xuất Bản"
+                  : "Tiến Độ Phân Tích Nội Dung Video (AI)"}
               </h3>
               <p className="text-xs text-slate-500 font-medium truncate max-w-md mt-0.5">
                 {videoTitle} {lessonTitle ? `• ${lessonTitle}` : ""}
@@ -219,330 +216,375 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1 min-h-0 bg-slate-50/30">
-          {/* Giai đoạn 1: Màn hình chọn các đoạn đã cắt để tải về */}
-          {isSelecting && (
-            <div className="space-y-4">
-              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-2xs space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                      <Scissors className="w-4 h-4 text-indigo-600" />
-                      <span>Danh sách phân đoạn ({segments.length} đoạn)</span>
-                    </h4>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Chọn các đoạn bạn muốn cắt và tải trực tiếp về máy tính.
-                    </p>
-                  </div>
-
+        <div className="p-6 overflow-y-auto space-y-6 flex-1 min-h-0 bg-slate-50/30">
+          {isPickerActive ? (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">
+                    Chọn các đoạn muốn cắt &amp; tải về
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Chỉ cắt đúng các đoạn bạn chọn (không cần đợi render toàn bộ video). Mẹo: bạn cũng có thể tick sẵn ngoài timeline rồi bấm Export.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={handleToggleAll}
-                    className="text-xs font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 rounded-xl transition cursor-pointer"
+                    onClick={() => setSelectedIdsForExport(segments.map((s) => s.id))}
+                    className="px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 cursor-pointer"
                   >
-                    {selectedIds.length === segments.length ? "Bỏ chọn tất cả" : "Chọn tất cả"}
+                    Chọn tất cả
                   </button>
-                </div>
-
-                <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200/60 font-medium">
-                  <span>
-                    Đã chọn: <strong className="text-indigo-600 font-bold">{selectedIds.length}</strong> / {segments.length} đoạn
-                  </span>
-                  <span>
-                    Tổng thời lượng: <strong className="text-slate-800 font-bold">{Math.round(totalSelectedSeconds)}s ({formatTime(totalSelectedSeconds)})</strong>
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIdsForExport([])}
+                    className="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200 cursor-pointer"
+                  >
+                    Bỏ chọn
+                  </button>
                 </div>
               </div>
 
-              {/* Danh sách các segment với Checkbox */}
-              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs divide-y divide-slate-100 max-h-72 overflow-y-auto">
+              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto rounded-xl border border-slate-200/80">
                 {segments.map((seg, idx) => {
-                  const isChecked = selectedIds.includes(seg.id);
+                  const checked = selectedIdsForExport.includes(seg.id);
                   const dur = Math.max(0, seg.end - seg.start);
                   return (
-                    <div
-                      key={seg.id || idx}
-                      onClick={() => handleToggleSegment(seg.id)}
-                      className={`p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 transition cursor-pointer ${
-                        isChecked ? "bg-indigo-50/30" : "opacity-75"
+                    <label
+                      key={seg.id}
+                      onClick={() => toggleSegmentForExport(seg.id)}
+                      className={`p-3 flex items-center justify-between gap-3 cursor-pointer transition ${
+                        checked ? "bg-indigo-50/60" : "hover:bg-slate-50"
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleSegment(seg.id);
-                          }}
-                          className="text-indigo-600 focus:outline-hidden"
+                        <span
+                          className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition ${
+                            checked
+                              ? "bg-indigo-600 border-indigo-600 text-white"
+                              : "bg-white border-slate-300 text-transparent"
+                          }`}
                         >
-                          {isChecked ? (
-                            <CheckSquare className="w-5 h-5 text-indigo-600" />
-                          ) : (
-                            <Square className="w-5 h-5 text-slate-300" />
-                          )}
-                        </button>
-
-                        <span className="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-mono text-xs font-bold flex items-center justify-center shrink-0">
-                          #{idx + 1}
+                          <Check className="w-3 h-3 stroke-[3]" />
                         </span>
-
                         <div className="min-w-0">
-                          <p className={`text-sm font-bold truncate ${isChecked ? "text-slate-900" : "text-slate-500"}`}>
-                            {seg.topic || `Phân đoạn ${idx + 1}`}
+                          <p className="text-sm font-bold text-slate-800 truncate">
+                            #{idx + 1} {seg.topic}
                           </p>
-                          <p className="text-[11px] text-slate-500 font-mono mt-0.5 flex items-center gap-2">
-                            <span>{formatTime(seg.start)} ➔ {formatTime(seg.end)}</span>
-                            <span>• {dur.toFixed(1)}s</span>
-                            {seg.section && (
-                              <span className="bg-slate-100 px-1.5 py-0.5 rounded text-[10px] text-slate-600 font-sans">
-                                {seg.section}
-                              </span>
-                            )}
+                          <p className="text-[11px] font-mono text-slate-500">
+                            {formatTime(seg.start)} → {formatTime(seg.end)}
                           </p>
                         </div>
                       </div>
-
-                      <div className="shrink-0 text-right">
-                        <span
-                          className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
-                            isChecked
-                              ? "bg-indigo-100/80 text-indigo-700"
-                              : "bg-slate-100 text-slate-400"
-                          }`}
-                        >
-                          {isChecked ? "Đã chọn" : "Bỏ qua"}
-                        </span>
-                      </div>
-                    </div>
+                      <span className="text-xs font-mono font-bold text-indigo-700 bg-white px-2 py-0.5 rounded-lg border border-indigo-100 shrink-0">
+                        {formatTime(dur)}
+                      </span>
+                    </label>
                   );
                 })}
+              </div>
+
+              {selectedIdsForExport.length >= 2 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setExportFormat("separate")}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      exportFormat === "separate"
+                        ? "bg-indigo-600 text-white border-indigo-600 shadow-2xs"
+                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    Xuất từng clip rời (Nhanh • Stream Copy)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportFormat("merged")}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      exportFormat === "merged"
+                        ? "bg-indigo-600 text-white border-indigo-600 shadow-2xs"
+                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    Gộp thành 1 file MP4 duy nhất
+                  </button>
+                </div>
+              )}
+
+              <div className="text-xs text-slate-500 font-medium">
+                Đã chọn <strong className="text-indigo-700">{selectedIdsForExport.length}/{segments.length}</strong> đoạn • Tổng thời lượng cần cắt:{" "}
+                <strong className="font-mono text-slate-800">{formatTime(selectedDurationSum)}</strong>
+              </div>
+            </div>
+          ) : (
+            <>
+          {/* Progress Bar & Current Status */}
+          <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-3.5">
+            <div className="flex items-center justify-between text-sm">
+              <div className="flex items-center gap-2 font-bold text-slate-800">
+                {isRunning ? (
+                  <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
+                ) : isCompleted ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-500" />
+                )}
+                <span>
+                  {isCompleted
+                    ? "Hoàn thành xử lý 100%!"
+                    : isFailed
+                    ? "Đã xảy ra lỗi trong quá trình xử lý"
+                    : currentActionText || "Đang xử lý..."}
+                </span>
+              </div>
+              <span className="font-mono font-bold text-sm text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-lg border border-indigo-100/80">
+                {Math.round(progressPercent)}%
+              </span>
+            </div>
+
+            {/* Progress Track */}
+            <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden p-0.5 border border-slate-200/60">
+              <div
+                className={`h-full rounded-full transition-all duration-300 relative ${
+                  isFailed
+                    ? "bg-rose-500"
+                    : isCompleted
+                    ? "bg-emerald-500"
+                    : "bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-500"
+                }`}
+                style={{ width: `${Math.max(3, Math.min(100, progressPercent))}%` }}
+              >
+                {isRunning && (
+                  <div className="absolute inset-0 bg-white/20 animate-pulse" />
+                )}
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-500 flex items-center justify-between">
+              <span>
+                {isRunning
+                  ? "Hệ thống đang thực thi FFmpeg libx264, vui lòng không tải lại trang..."
+                  : isCompleted
+                  ? "Tất cả các mốc thời gian đã được áp dụng padding_start (0.3s) và padding_end (0.5s)."
+                  : "Vui lòng kiểm tra lại kết nối hoặc file video nguồn."}
+              </span>
+              <span className="font-mono text-slate-400">
+                {mode === "render" ? "Accurate Cut (SV1)" : "Whisper AI STT"}
+              </span>
+            </p>
+          </div>
+
+          {/* Error Banner */}
+          {error && (
+            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="font-bold">Xử lý thất bại</h4>
+                <p className="text-xs text-rose-600 mt-0.5 leading-relaxed">{error}</p>
               </div>
             </div>
           )}
 
-          {/* Giai đoạn 2 & 3: Tiến độ cắt hoặc Màn hình tải file đã render */}
-          {!isSelecting && (
-            <>
-              {/* Progress Bar & Current Status */}
-              <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-3.5">
-                <div className="flex items-center justify-between text-sm">
-                  <div className="flex items-center gap-2 font-bold text-slate-800">
-                    {isRunning ? (
-                      <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
-                    ) : isCompleted ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 text-rose-500" />
-                    )}
-                    <span>
-                      {isCompleted
-                        ? "Đã hoàn tất cắt video! Sẵn sàng tải về máy."
-                        : isFailed
-                        ? "Đã xảy ra lỗi trong quá trình xử lý"
-                        : currentActionText || "Đang xử lý..."}
-                    </span>
-                  </div>
-                  <span className="font-mono font-bold text-sm text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-lg border border-indigo-100/80">
-                    {Math.round(progressPercent)}%
-                  </span>
-                </div>
+          {/* Step-by-Step Breakdown */}
+          {steps && steps.length > 0 && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-3">
+              <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                Các giai đoạn thực hiện
+              </h4>
 
-                {/* Progress Track */}
-                <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden p-0.5 border border-slate-200/60">
+              <div className="space-y-2.5">
+                {steps.map((st, i) => (
                   <div
-                    className={`h-full rounded-full transition-all duration-300 relative ${
-                      isFailed
-                        ? "bg-rose-500"
-                        : isCompleted
-                        ? "bg-emerald-500"
-                        : "bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-500"
+                    key={st.id || i}
+                    className={`flex items-start gap-3 p-3 rounded-xl transition ${
+                      st.status === "running"
+                        ? "bg-indigo-50/70 border border-indigo-200/80"
+                        : st.status === "completed"
+                        ? "bg-slate-50/80 border border-slate-100"
+                        : "bg-white border border-slate-100/60 opacity-60"
                     }`}
-                    style={{ width: `${Math.max(3, Math.min(100, progressPercent))}%` }}
                   >
-                    {isRunning && (
-                      <div className="absolute inset-0 bg-white/20 animate-pulse" />
-                    )}
+                    <div className="mt-0.5 shrink-0">
+                      {st.status === "completed" ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      ) : st.status === "running" ? (
+                        <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
+                      ) : (
+                        <div className="w-4 h-4 rounded-full border border-slate-300 flex items-center justify-center text-[10px] text-slate-400 font-bold">
+                          {i + 1}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between">
+                        <span
+                          className={`text-sm font-bold ${
+                            st.status === "running"
+                              ? "text-indigo-900"
+                              : st.status === "completed"
+                              ? "text-slate-800"
+                              : "text-slate-500"
+                          }`}
+                        >
+                          {st.title}
+                        </span>
+                        {st.status === "running" && (
+                          <span className="text-[11px] font-bold text-indigo-600 bg-indigo-100/80 px-2 py-0.5 rounded-full">
+                            Đang chạy...
+                          </span>
+                        )}
+                      </div>
+                      {st.description && (
+                        <p className="text-xs text-slate-500 mt-0.5 leading-snug">
+                          {st.description}
+                        </p>
+                      )}
+                    </div>
                   </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Success Output: Rendered Clips List with Direct Download Links */}
+          {mode === "render" && !isPickerActive && (isCompleted || renderedClips.length > 0) && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <FileVideo className="w-4 h-4 text-indigo-600" />
+                    <span>Danh sách clip đã cắt ({renderedClips.length || totalRendered || 0} clip)</span>
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Cắt xong đoạn nào tải ngay đoạn đó, hoặc tích chọn các clip muốn nén ZIP tải về.
+                  </p>
                 </div>
 
-                <p className="text-xs text-slate-500 flex items-center justify-between">
-                  <span>
-                    {isRunning
-                      ? "Hệ thống đang trích xuất các phân đoạn bằng FFmpeg libx264..."
-                      : isCompleted
-                      ? "Các file MP4 đã sẵn sàng để lưu vào máy tính của bạn."
-                      : "Vui lòng kiểm tra lại kết nối hoặc file video nguồn."}
-                  </span>
-                  <span className="font-mono text-slate-400">
-                    {mode === "render" ? "Accurate Cut (SV1)" : "Whisper AI STT"}
-                  </span>
-                </p>
+                {renderedClips.length > 1 && downloadSelectedPaths.length > 0 && (
+                  <button
+                    onClick={handleDownloadZip}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition border border-indigo-200 cursor-pointer shadow-2xs shrink-0"
+                    title="Tải các clip đã tích dưới dạng file nén ZIP"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>Tải đã chọn ({downloadSelectedPaths.length}) .zip</span>
+                  </button>
+                )}
               </div>
 
-              {/* Error Banner */}
-              {error && (
-                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm flex items-start gap-3">
-                  <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
-                  <div>
-                    <h4 className="font-bold">Xử lý thất bại</h4>
-                    <p className="text-xs text-rose-600 mt-0.5 leading-relaxed">{error}</p>
-                  </div>
+              {/* Lỗi khi tạo vé tải xuống */}
+              {downloadError && (
+                <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800">
+                  {downloadError}
                 </div>
               )}
 
-              {/* Step-by-Step Breakdown */}
-              {steps && steps.length > 0 && isRunning && (
-                <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-3">
-                  <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                    Các giai đoạn thực hiện
-                  </h4>
-
-                  <div className="space-y-2.5">
-                    {steps.map((st, i) => (
-                      <div
-                        key={st.id || i}
-                        className={`flex items-start gap-3 p-3 rounded-xl transition ${
-                          st.status === "running"
-                            ? "bg-indigo-50/70 border border-indigo-200/80"
-                            : st.status === "completed"
-                            ? "bg-slate-50/80 border border-slate-100"
-                            : "bg-white border border-slate-100/60 opacity-60"
-                        }`}
-                      >
-                        <div className="mt-0.5 shrink-0">
-                          {st.status === "completed" ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                          ) : st.status === "running" ? (
-                            <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
-                          ) : (
-                            <div className="w-4 h-4 rounded-full border border-slate-300 flex items-center justify-center text-[10px] text-slate-400 font-bold">
-                              {i + 1}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between">
-                            <span
-                              className={`text-sm font-bold ${
-                                st.status === "running"
-                                  ? "text-indigo-900"
-                                  : st.status === "completed"
-                                  ? "text-slate-800"
-                                  : "text-slate-500"
-                              }`}
-                            >
-                              {st.title}
-                            </span>
-                            {st.status === "running" && (
-                              <span className="text-[11px] font-bold text-indigo-600 bg-indigo-100/80 px-2 py-0.5 rounded-full">
-                                Đang chạy...
-                              </span>
-                            )}
-                          </div>
-                          {st.description && (
-                            <p className="text-xs text-slate-500 mt-0.5 leading-snug">
-                              {st.description}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+              {/* Xem trước ngay tại chỗ (không bật popup riêng) */}
+              {previewUrl && (
+                <div className="rounded-xl overflow-hidden border border-slate-200 bg-black">
+                  <div className="px-3 py-2 bg-slate-900 text-slate-200 text-xs font-bold flex items-center justify-between">
+                    <span className="truncate">{previewLabel || "Xem trước video đã gộp"}</span>
                   </div>
+                  <video src={previewUrl} controls className="w-full max-h-72 bg-black" />
                 </div>
               )}
 
-              {/* Danh sách clip đã cắt để Tải Về Trực Tiếp */}
-              {mode === "render" && isCompleted && (
-                <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                        <FileVideo className="w-4 h-4 text-indigo-600" />
-                        <span>Danh sách clip tải về ({renderedClips.length || totalRendered || 0} clip)</span>
-                      </h4>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Bấm nút &quot;Tải về&quot; ở từng clip hoặc tải trọn bộ (.zip) về máy tính.
-                      </p>
-                    </div>
-
-                    {renderedClips.length > 0 && (
-                      <button
-                        onClick={handleDownloadZip}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition border border-indigo-200 cursor-pointer shadow-2xs"
-                        title="Tải toàn bộ các clip con dưới dạng file nén ZIP"
-                      >
-                        <Archive className="w-3.5 h-3.5" />
-                        <span>Tải toàn bộ (.zip)</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Banner thông báo trạng thái tải về máy tính */}
-                  <div className="flex items-center gap-2.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>
-                      Đã hoàn tất cắt video! File đang được trình duyệt tải trực tiếp về thư mục <strong>Downloads</strong> của bạn.
-                    </span>
-                  </div>
-
-                  {/* Danh sách từng clip kèm nút Tải Về */}
-                  {renderedClips.length > 0 ? (
-                    <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto rounded-xl border border-slate-100">
-                      {renderedClips.map((clip, idx) => (
-                        <div
-                          key={idx}
-                          className="p-3 flex items-center justify-between gap-3 hover:bg-slate-50/80 transition"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="w-6 h-6 rounded-lg bg-indigo-50 text-indigo-700 font-mono text-xs font-bold flex items-center justify-center shrink-0">
-                              #{idx + 1}
-                            </span>
-                            <div className="min-w-0">
-                              <p className="text-sm font-bold text-slate-800 truncate" title={clip.file}>
-                                {clip.file}
-                              </p>
-                              <p className="text-[11px] text-slate-500 font-mono mt-0.5 flex items-center gap-2">
-                                <span>{formatFileSize(clip.sizeBytes)}</span>
-                                {clip.executionMs > 0 && (
-                                  <span>• {clip.executionMs} ms</span>
-                                )}
-                              </p>
-                            </div>
-                          </div>
-
+              {/* Clips list */}
+              {renderedClips.length > 0 ? (
+                <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto rounded-xl border border-slate-100">
+                  {renderedClips.map((clip, idx) => {
+                    const clipKey = clip.path || clip.file;
+                    const isCheckedForZip = downloadSelectedPaths.includes(clipKey);
+                    return (
+                    <div
+                      key={clipKey || idx}
+                      className="p-3 flex items-center justify-between gap-3 hover:bg-slate-50/80 transition"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {renderedClips.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => triggerBrowserDownload(getDownloadClipUrl(clip.path || clip.file), clip.file)}
-                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-2xs transition shrink-0 cursor-pointer"
-                            title="Tải trực tiếp file clip này về máy tính"
+                            onClick={() => toggleDownloadClipPath(clipKey)}
+                            className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition cursor-pointer ${
+                              isCheckedForZip
+                                ? "bg-indigo-600 border-indigo-600 text-white"
+                                : "bg-white border-slate-300 text-transparent"
+                            }`}
+                            title="Chọn/bỏ chọn clip này vào gói ZIP"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Tải về máy</span>
+                            <Check className="w-3 h-3 stroke-[3]" />
                           </button>
+                        )}
+                        <span className="w-6 h-6 rounded-lg bg-slate-100 text-slate-700 font-mono text-xs font-bold flex items-center justify-center shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-800 truncate" title={clip.file}>
+                            {clip.file}
+                          </p>
+                          <p className="text-[11px] text-slate-500 font-mono mt-0.5 flex items-center gap-2">
+                            <span>{formatFileSize(clip.sizeBytes)}</span>
+                            {clip.executionMs > 0 && (
+                              <span>• {clip.executionMs} ms</span>
+                            )}
+                          </p>
                         </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-center text-xs text-emerald-800 font-medium">
-                      Đã cắt xong các đoạn video được chọn. Bạn có thể tải toàn bộ bằng nút bên dưới.
-                    </div>
-                  )}
+                      </div>
 
-                  {/* Nút chọn lại nếu muốn cắt đoạn khác */}
-                  <div className="pt-2 flex items-center justify-end">
-                    <button
-                      type="button"
-                      onClick={() => setHasStarted(false)}
-                      className="text-xs font-bold text-slate-600 hover:text-indigo-600 flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>Chọn lại các đoạn khác</span>
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const downloadUrl = await resolveProtectedDownloadClipUrl(
+                            clip.path || clip.file,
+                            lessonTitle || videoTitle
+                          );
+                          // Không bao giờ điều hướng khi thiếu vé: nếu không có vé, backend sẽ trả
+                          // 401 AUTH_REQUIRED và người dùng chỉ thấy JSON lỗi trong tab mới.
+                          if (!downloadUrl) {
+                            setDownloadError(
+                              "Không tạo được vé tải xuống. Phiên đăng nhập có thể đã hết hạn — hãy đăng nhập lại rồi thử lại."
+                            );
+                            return;
+                          }
+                          setDownloadError(null);
+                          triggerBrowserDownload(downloadUrl, clip.file || "clip.mp4");
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 text-xs font-bold border border-slate-200 hover:border-indigo-300 shadow-2xs transition shrink-0 cursor-pointer"
+                        title="Tải file clip này về máy tính"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Tải về</span>
+                      </button>
+                    </div>
+                  );})}
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-600">
+                  Đã hoàn tất cắt và lưu tại thư mục hệ thống: <br />
+                  <span className="font-mono font-bold text-slate-800 mt-1 inline-block">
+                    {outputDirectory || "output/" + lessonTitle}
+                  </span>
                 </div>
               )}
+
+              {/* Output directory copy row */}
+              {outputDirectory && (
+                <div className="pt-2 flex items-center justify-between text-xs text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-200/60">
+                  <span className="truncate max-w-[420px]" title={outputDirectory}>
+                    📁 Thư mục: <code className="font-mono text-slate-800 font-bold">{outputDirectory}</code>
+                  </span>
+                  <button
+                    onClick={handleCopyDir}
+                    className="text-indigo-600 hover:text-indigo-800 font-bold shrink-0 ml-2"
+                  >
+                    {copiedPath ? "Đã copy!" : "Copy đường dẫn"}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
             </>
           )}
         </div>
@@ -562,32 +604,43 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5">
-            {isSelecting ? (
+            {isPickerActive ? (
               <>
                 <button
+                  type="button"
                   onClick={onClose}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition cursor-pointer"
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
-                  onClick={handleStartRenderClick}
-                  disabled={selectedIds.length === 0}
-                  className="flex items-center gap-2 px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl shadow-xs transition cursor-pointer"
+                  type="button"
+                  disabled={selectedIdsForExport.length === 0}
+                  onClick={() =>
+                    onStartSelectedExport?.(
+                      selectedIdsForExport,
+                      selectedIdsForExport.length < 2 ? "separate" : exportFormat
+                    )
+                  }
+                  className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition ${
+                    selectedIdsForExport.length > 0
+                      ? "bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                      : "bg-slate-100 text-slate-400 cursor-not-allowed"
+                  }`}
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Cắt & Tải về máy tính ({selectedIds.length} đoạn)</span>
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>Bắt đầu Export ({selectedIdsForExport.length} đoạn)</span>
                 </button>
               </>
             ) : (
               <>
-                {isCompleted && mode === "render" && renderedClips.length > 0 && (
+                {isCompleted && mode === "render" && renderedClips.length > 1 && downloadSelectedPaths.length > 0 && (
                   <button
                     onClick={handleDownloadZip}
                     className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Tải tất cả clip (.zip)</span>
+                    <span>Tải các clip đã chọn (.zip)</span>
                   </button>
                 )}
 
