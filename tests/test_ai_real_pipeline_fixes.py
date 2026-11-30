@@ -234,7 +234,7 @@ def test_refine_transcript_splits_overmerged_multi_sentence_item():
 
 
 def test_model_priority_matches_week2_branch(monkeypatch, tmp_path):
-    """Kiểm tra: Thứ tự ưu tiên model mặc định khớp với nhánh feature/sv2-whisper-stt-week2."""
+    """Spec mới: bỏ hoàn toàn 2 model openai/gpt-oss-* của Groq; ưu tiên Google Gemini (flash-lite đầu) và giữ Qwen Groq làm dự phòng cuối."""
     import backend.ai.config_loader as config_mod
     import backend.ai.transcript_refiner as refiner_mod
 
@@ -242,26 +242,38 @@ def test_model_priority_matches_week2_branch(monkeypatch, tmp_path):
     # có thể đánh dấu model chết và đổi thứ tự ưu tiên -> test phải chạy trên trạng thái sạch.
     monkeypatch.setattr(refiner_mod, "MODEL_HEALTH_FILE", tmp_path / "gemini_model_health.json", raising=False)
 
-    expected_order = [
+    expected_gemini = [
+        "gemini-3.5-flash-lite",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash",
         "gemini-flash-latest",
-        "gemini-3.5-flash-lite",
         "gemini-pro-latest",
     ]
+    expected_order = [*expected_gemini, "qwen/qwen3.8-27b"]
 
+    monkeypatch.delenv("GROQ_FALLBACK_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     fresh_cfg = config_mod.AIConfig(config_dict={})
-    assert fresh_cfg.gemini_model == "gemini-3.8-flash"
+    assert fresh_cfg.groq_fallback_model == "qwen/qwen3.8-27b"
+    assert fresh_cfg.gemini_model == "gemini-3.5-flash-lite"
+    assert not hasattr(fresh_cfg, "groq_refine_model")
+    assert not hasattr(fresh_cfg, "groq_segment_model")
 
+    monkeypatch.setattr(refiner_mod.default_ai_config, "groq_fallback_model", fresh_cfg.groq_fallback_model, raising=False)
     monkeypatch.setattr(refiner_mod.default_ai_config, "gemini_model", fresh_cfg.gemini_model)
+    monkeypatch.setattr(refiner_mod.default_ai_config, "segment_llm_api_key", "", raising=False)
+    monkeypatch.setattr(refiner_mod.default_ai_config, "segment_llm_api_url", "", raising=False)
+    monkeypatch.setattr(refiner_mod.default_ai_config, "segment_llm_model", "", raising=False)
     monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: object())
 
-    refiner = TranscriptRefiner(api_key="fake-test-key")
+    refiner = TranscriptRefiner(api_key="fake-test-key", groq_api_key="gsk_fake_test")
     assert refiner_mod.FALLBACK_MODELS == expected_order
+    assert refiner.refine_models_to_try == expected_order
+    assert refiner.segment_models_to_try == expected_order
     assert refiner.models_to_try == expected_order
-    assert refiner.model_name == "gemini-3.8-flash"
+    assert refiner.model_name == "gemini-3.5-flash-lite"
+    assert all("gpt-oss" not in m for m in refiner.refine_models_to_try + refiner.segment_models_to_try)
 
 
 def test_generate_with_fallback_skips_404_not_found_models_for_rest_of_session():
@@ -336,3 +348,115 @@ def test_segment_transcript_compacts_very_long_1600_sentence_transcript_within_b
     assert len(captured[0]) <= 64000, f"Prompt 1650 câu vượt ngân sách: {len(captured[0])} ký tự"
     assert "S0001" in captured[0]
     assert "S1650" in captured[0]
+
+
+def test_segment_prompt_avoids_hardcoded_s0680_and_loads_config_section_labels():
+    """Prompt phân đoạn không được chèn cứng mã ví dụ S0680/S0017 và phải nạp đủ section_labels (gồm Hỏi đáp) từ config."""
+    sentences = [
+        Sentence(id="S0001", start=0.0, end=5.0, text="Chào mừng các bạn."),
+        Sentence(id="S0002", start=5.0, end=10.0, text="Hôm nay học Web3."),
+        Sentence(id="S0003", start=10.0, end=15.0, text="Phần hỏi đáp cho sinh viên."),
+        Sentence(id="S0004", start=15.0, end=20.0, text="Tổng kết bài học."),
+    ]
+    transcript = TranscriptOutput(video="web3.mp4", duration=20.0, sentences=sentences)
+    captured = []
+
+    def fake_generate(prompt: str):
+        captured.append(prompt)
+        class Resp:
+            text = json.dumps({
+                "sections": [{
+                    "label": "Giới thiệu",
+                    "topics": [{"title": "Tổng quan", "slug": "tong-quan", "start_id": "S0001", "end_id": "S0004"}],
+                }]
+            })
+        return Resp()
+
+    refiner = object.__new__(TranscriptRefiner)
+    refiner.models_to_try = ["gemini-3.5-flash-lite"]
+    refiner.model_name = "gemini-3.5-flash-lite"
+    refiner._generate_with_fallback = fake_generate
+
+    TranscriptRefiner.segment_transcript(refiner, transcript, lesson_name="Web3", force_ai=True, max_retries=1)
+
+    assert len(captured) == 1
+    prompt_text = captured[0]
+    assert '"S0680"' not in prompt_text, "Không được hardcode S0680 trong ví dụ JSON khiến LLM chép nhầm mốc"
+    assert '"S0017"' not in prompt_text, "Không được hardcode S0017 trong ví dụ JSON"
+    assert "Hỏi đáp" in prompt_text, "Prompt phải nạp nhãn 'Hỏi đáp' từ section_labels trong config.yaml"
+    assert "RANH GIỚI" in prompt_text.upper()
+    assert "2–6 phút" in prompt_text and "90 giây" in prompt_text, (
+        "Prompt phải nêu rõ khung độ dài mục tiêu 2–6 phút và hạn chế tách clip nhỏ dưới 90 giây"
+    )
+
+
+def test_segment_transcript_shifts_dangling_connector_out_of_topic_end():
+    """Nếu LLM kết thúc chủ đề bằng câu nối lửng ('Thì.', 'Mình sẽ tới cái phần là.'), phải lùi ranh giới về câu hoàn chỉnh trước đó."""
+    sentences = [
+        Sentence(id="S0001", start=0.0, end=40.0, text="Kinh nghiệm tham gia hackathon giúp hồ sơ vững hơn."),
+        Sentence(id="S0002", start=40.0, end=42.0, text="Mình sẽ tới cái phần là."),
+        Sentence(id="S0003", start=42.0, end=43.0, text="Thì."),
+        Sentence(id="S0004", start=43.0, end=90.0, text="Đầu tiên là câu hỏi của bạn Nguyễn Hồng Phúc."),
+    ]
+    transcript = TranscriptOutput(video="web3.mp4", duration=90.0, sentences=sentences)
+
+    def fake_generate(prompt: str):
+        class Resp:
+            text = json.dumps({
+                "sections": [
+                    {
+                        "label": "Thực hành ví dụ",
+                        "topics": [{"title": "Kinh nghiệm Hackathon", "slug": "hackathon", "start_id": "S0001", "end_id": "S0003"}],
+                    },
+                    {
+                        "label": "Hỏi đáp",
+                        "topics": [{"title": "Giải đáp câu hỏi", "slug": "giai-dap", "start_id": "S0004", "end_id": "S0004"}],
+                    },
+                ]
+            })
+        return Resp()
+
+    refiner = object.__new__(TranscriptRefiner)
+    refiner.models_to_try = ["gemini-3.5-flash-lite"]
+    refiner.model_name = "gemini-3.5-flash-lite"
+    refiner._generate_with_fallback = fake_generate
+
+    result = TranscriptRefiner.segment_transcript(refiner, transcript, lesson_name="Web3", force_ai=True, max_retries=1)
+    segs = result["segments"]
+    assert len(segs) == 2
+    assert segs[0]["end_id"] == "S0001"
+    assert segs[0]["end"] == 40.0
+    assert segs[1]["start_id"] == "S0002"
+    assert segs[1]["start"] == 40.0
+
+
+def test_gemini_health_cache_skips_504_dead_gemini_without_displacing_segment_llm_or_groq(monkeypatch, tmp_path):
+    """Kết hợp health cache 504 của develop với kiến trúc mới: chỉ lọc/ưu tiên trong nhóm Gemini, giữ nguyên SEGMENT_LLM đầu và Groq Qwen cuối."""
+    import backend.ai.transcript_refiner as refiner_mod
+
+    health_path = tmp_path / "gemini_model_health.json"
+    monkeypatch.setattr(refiner_mod, "MODEL_HEALTH_FILE", health_path, raising=False)
+    monkeypatch.setattr(refiner_mod.default_ai_config, "gemini_model", "gemini-3.5-flash-lite", raising=False)
+    monkeypatch.setattr(refiner_mod.default_ai_config, "groq_fallback_model", "qwen/qwen3.8-27b", raising=False)
+    monkeypatch.setattr(refiner_mod.genai, "Client", lambda **kwargs: object())
+
+    # Giả lập gemini-3.5-flash-lite vừa bị 504 và gemini-3.5-flash đang khỏe
+    refiner_mod._mark_model_dead("gemini-3.5-flash-lite")
+    refiner_mod._mark_model_healthy("gemini-3.5-flash")
+
+    refiner = TranscriptRefiner(
+        api_key="fake-gemini-key",
+        groq_api_key="gsk_fake_key",
+        segment_llm_api_key="sk_seg_key",
+        segment_llm_api_url="https://api.xah.io/v1/chat/completions",
+        segment_llm_model="pandaka/deepseek-v4.1-flash-1017",
+    )
+
+    assert "gemini-3.5-flash-lite" not in refiner.refine_models_to_try
+    assert refiner.refine_models_to_try[0] == "gemini-3.5-flash"
+    assert refiner.refine_models_to_try[-1] == "qwen/qwen3.8-27b"
+    assert refiner.segment_models_to_try[0] == "pandaka/deepseek-v4.1-flash-1017"
+    assert refiner.segment_models_to_try[1] == "gemini-3.5-flash"
+    assert refiner.segment_models_to_try[-1] == "qwen/qwen3.8-27b"
+
+

@@ -125,7 +125,7 @@ public class CloudflareR2Service {
      */
     public String uploadFile(Path localFilePath, String relativeKey) {
         if (s3Client == null) {
-            throw new IllegalStateException("Cloudflare R2 chưa được cấu hình Access Key!");
+            throw new IllegalStateException("Cloudflare R2 chua duoc cau hinh Access Key!");
         }
 
         File file = localFilePath.toFile();
