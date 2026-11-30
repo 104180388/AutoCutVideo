@@ -13,13 +13,15 @@ import {
   fetchBackendVideos,
   analyzeVideoWithAutoSync,
   saveProjectToBackend,
+  submitMergeSelectedClips,
+  getClipDownloadUrl,
   API_BASE,
 } from "@/lib/api";
 
 import { StudioSidebar } from "@/components/StudioSidebar";
 import { StudioHeader } from "@/components/StudioHeader";
 import { DEFAULT_BG_COLOR, applyWebBackgroundColor } from "@/components/ThemeColorPicker";
-import { VideoLibraryColumn, LibraryVideoCard, PASTEL_GRADIENTS } from "@/components/VideoLibraryColumn";
+import { VideoLibraryColumn, LibraryVideoCard, MergedClipResultInfo, PASTEL_GRADIENTS } from "@/components/VideoLibraryColumn";
 import { VideoCanvasViewport } from "@/components/VideoCanvasViewport";
 import { AiAssistantChatPanel } from "@/components/AiAssistantChatPanel";
 import { StudioTimeline } from "@/components/StudioTimeline";
@@ -43,7 +45,7 @@ import {
   resolvePlayableVideoUrl,
 } from "@/lib/videoLibrary";
 import { getVideoBlob } from "@/lib/videoStorage";
-import { recalculateParts, slugify, formatTime } from "@/lib/utils";
+import { recalculateParts, slugify, formatTime, mergeAdjacentSegments } from "@/lib/utils";
 import { CheckCircle2, AlertCircle } from "lucide-react";
 
 // Dữ liệu chuẩn theo Bài 08 - Ép kiểu dữ liệu Python matching reference image
@@ -2003,6 +2005,61 @@ export default function Home() {
     [showToast]
   );
 
+  const [isMergingClips, setIsMergingClips] = useState(false);
+  const [mergedClipResult, setMergedClipResult] = useState<MergedClipResultInfo | null>(null);
+
+  // Gộp các phân đoạn được người dùng chọn (liền kề trên Timeline hoặc cắt & ghép FFmpeg thành file .mp4)
+  const handleMergeSelectedClips = useCallback(
+    async (selectedIds: string[], exportAsVideo: boolean) => {
+      if (selectedIds.length < 2) return;
+
+      if (!exportAsVideo) {
+        setData((prev) => ({
+          ...prev,
+          segments: mergeAdjacentSegments(prev.segments, selectedIds),
+        }));
+        showToast("success", `✓ Đã gộp ${selectedIds.length} phân đoạn liền kề trên timeline!`);
+        return;
+      }
+
+      const orderedSegments = data.segments.filter((s) => selectedIds.includes(s.id));
+      if (orderedSegments.length < 2) return;
+
+      setIsMergingClips(true);
+      setMergedClipResult(null);
+      try {
+        const res = await submitMergeSelectedClips({
+          videoName: data.video,
+          lesson: data.lesson,
+          user: currentUser?.username || "admin",
+          segments: orderedSegments.map((s) => ({
+            start: s.start,
+            end: s.end,
+            topic: s.topic,
+          })),
+        });
+
+        if (res.source === "api" && res.data?.status === "SUCCESS" && res.data.outputFile) {
+          const downloadUrl = getClipDownloadUrl(res.data.outputFile);
+          const fileName = res.data.outputFile.split("/").pop() || "merged_clip.mp4";
+          setMergedClipResult({
+            fileName,
+            downloadUrl,
+            mergedCount: res.data.mergedCount || orderedSegments.length,
+          });
+          showToast("success", res.data.message || `✓ Đã gộp ${orderedSegments.length} đoạn thành 1 clip!`);
+        } else {
+          showToast("error", res.error || "Không thể gộp các đoạn đã chọn.");
+        }
+      } catch (err) {
+        showToast("error", err instanceof Error ? err.message : "Lỗi khi gộp clip.");
+      } finally {
+        setIsMergingClips(false);
+      }
+    },
+    [data.segments, data.video, data.lesson, currentUser?.username, showToast]
+  );
+
   if (!isSessionLoaded) {
     return (
       <div
@@ -2062,6 +2119,8 @@ export default function Home() {
               videos={libraryCards}
               currentSegments={data.segments}
               activeSegmentId={activeSegmentId}
+              isMergingClips={isMergingClips}
+              mergedClipResult={mergedClipResult}
               onSelectVideo={handleSelectLibraryCard}
               onAppendVideo={handleAppendVideoToTimeline}
               onSelectSegment={(seg) => {
@@ -2069,6 +2128,8 @@ export default function Home() {
                 handleSeek(seg.start);
                 setIsPlaying(true);
               }}
+              onMergeSelectedClips={handleMergeSelectedClips}
+              onClearMergedResult={() => setMergedClipResult(null)}
             />
 
             {/* CENTER: Big Video Viewport */}
