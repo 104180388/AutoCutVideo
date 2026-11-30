@@ -9,6 +9,7 @@ import { Sentence, TranscriptData, Segment, SegmentsData } from "@/types";
 import { recalculateParts } from "@/lib/utils";
 import { resolveGroqApiKey } from "@/lib/groqEnv";
 import { findExistingTranscript } from "@/lib/videoFs";
+import { checkRateLimit, clientIpFor } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
 
@@ -418,6 +419,28 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    // F06 — bóc băng bằng Whisper tốn tiền thật và chạy ffmpeg nặng, nên chặn
+    // trước cả bước đọc formData (formData của tệp lớn đã tốn đĩa và RAM).
+    const clientIp = clientIpFor(req);
+    const limit = checkRateLimit({ group: "groq", ip: clientIp });
+    if (!limit.allowed) {
+      return NextResponse.json(
+        {
+          error: {
+            code: "RATE_LIMITED",
+            message: `Bạn đã dùng hết lượt bóc băng trong giờ này. Thử lại sau ${Math.ceil(
+              limit.retryAfterSeconds / 60
+            )} phút.`,
+            details: { group: "groq", retryAfterSeconds: limit.retryAfterSeconds },
+          },
+        },
+        {
+          status: 429,
+          headers: { ...limit.headers, "Retry-After": String(limit.retryAfterSeconds) },
+        }
+      );
+    }
+
     const formData = await req.formData();
     const file = formData.get("file") as File | null;
     const rawVideoName = (formData.get("videoName") as string) || (file?.name ?? "video.mp4");
