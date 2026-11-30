@@ -358,7 +358,8 @@ export default function Home() {
     showToast("success", `✓ Đã cập nhật màu nền giao diện mới: ${color.toUpperCase()}`);
   }, [showToast]);
 
-  // Check login authentication and restore in-memory JWT via HttpOnly refresh cookie
+  // Khôi phục phiên đăng nhập nếu có. Hệ thống KHÔNG bắt đăng nhập:
+  // khách vẫn dùng Studio, nhưng bị giới hạn chặt hơn (xem backend F06).
   useEffect(() => {
     let active = true;
     const cachedUser = getCurrentUser();
@@ -367,11 +368,7 @@ export default function Home() {
     }
     ensureAuthenticated().then((user) => {
       if (!active) return;
-      if (!user) {
-        router.push("/login");
-      } else {
-        setCurrentUser(user);
-      }
+      setCurrentUser(user ?? null);
     });
     return () => {
       active = false;
