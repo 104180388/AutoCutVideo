@@ -54,9 +54,9 @@ class FlywayBaselineTest {
         MigrateResult result = flyway(ds).migrate();
 
         Assertions.assertTrue(result.success, "Migration phải thành công");
-        // V1__baseline.sql + V202611251030__auth.sql (F01)
-        Assertions.assertEquals(2, result.migrationsExecuted,
-                "DB rỗng phải chạy đủ 2 migration (V1 + V2 auth), không phải baseline");
+        // V1__baseline.sql + V202611251030__auth.sql (F01) + V202611301430__create_jobs.sql (F09)
+        Assertions.assertEquals(3, result.migrationsExecuted,
+                "DB rỗng phải chạy đủ 3 migration (V1 + auth + jobs), không phải baseline");
 
         List<String> tables = new ArrayList<>();
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
@@ -67,7 +67,7 @@ class FlywayBaselineTest {
         }
 
         for (String expected : List.of("users", "videos", "transcripts", "sections", "topics", "video_parts",
-                "refresh_tokens", "auth_tickets")) {
+                "refresh_tokens", "auth_tickets", "jobs")) {
             Assertions.assertTrue(tables.contains(expected), "Thiếu bảng: " + expected + " — có: " + tables);
         }
     }
@@ -92,6 +92,7 @@ class FlywayBaselineTest {
         // Giả lập Neon hiện tại: bảng đã tồn tại do ddl-auto=update dựng trước đó
         try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
             s.execute("CREATE TABLE users (id BIGINT PRIMARY KEY, email VARCHAR(255))");
+            s.execute("CREATE TABLE videos (id BIGINT PRIMARY KEY)");
         }
 
         Flyway f = Flyway.configure()
@@ -104,15 +105,16 @@ class FlywayBaselineTest {
 
         MigrateResult result = f.migrate();
 
-        // V1 được đánh dấu BASELINE (không chạy lại), chỉ chạy tiếp V202611251030__auth.sql
-        Assertions.assertEquals(1, result.migrationsExecuted,
-                "DB đã có bảng: phải baseline V1 (không chạy V1) và chỉ chạy V2 auth");
+        // V1 được đánh dấu BASELINE (không chạy lại), chỉ chạy tiếp V202611251030__auth.sql và V202611301430__create_jobs.sql
+        Assertions.assertEquals(2, result.migrationsExecuted,
+                "DB đã có bảng: phải baseline V1 (không chạy V1) và chạy các migration sau V1");
 
         MigrationInfo[] applied = f.info().applied();
-        Assertions.assertEquals(2, applied.length, "Phải có 2 mục (V1 BASELINE + V2 SQL) trong lịch sử");
+        Assertions.assertEquals(3, applied.length, "Phải có 3 mục (V1 BASELINE + auth + jobs) trong lịch sử");
         Assertions.assertEquals("1", applied[0].getVersion().getVersion());
         Assertions.assertEquals("BASELINE", applied[0].getType().name());
         Assertions.assertEquals("202611251030", applied[1].getVersion().getVersion());
+        Assertions.assertEquals("202611301430", applied[2].getVersion().getVersion());
     }
 
     @Test
