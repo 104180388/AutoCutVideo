@@ -64,7 +64,7 @@ Nhiệm vụ của bạn:
       }
     }
 
-    // 1. GROQ (Meta Llama / OSS 120B / Qwen)
+    // 1. GROQ (Meta Llama 3.3 70B)
     if (model === "groq") {
       const groqKey =
         customKey || resolveEnvKey(["GROQ_API_KEY", "WHISPER_API_KEY"]);
@@ -79,8 +79,6 @@ Nhiệm vụ của bạn:
       }
 
       const candidateModels = [
-        "openai/gpt-oss-120b",
-        "qwen/qwen3.8-27b",
         "llama-3.3-70b-versatile",
         "llama-3.1-8b-instant",
       ];

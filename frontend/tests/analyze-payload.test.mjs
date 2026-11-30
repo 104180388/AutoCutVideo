@@ -256,4 +256,17 @@ describe("analyzeVideoBackend", () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it("/api/chat uses llama-3.3-70b-versatile as primary Groq chatbot model without sharing pipeline models", () => {
+    const chatSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/app/api/chat/route.ts"),
+      "utf-8"
+    );
+    const match = chatSrc.match(/const\s+candidateModels\s*=\s*\[([\s\S]*?)\];/);
+    assert.ok(match, "candidateModels array must be defined in /api/chat route");
+    const models = [...match[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(models[0], "llama-3.3-70b-versatile");
+    assert.ok(!models.includes("openai/gpt-oss-120b"), "Chatbot should not use openai/gpt-oss-120b");
+    assert.ok(!models.includes("qwen/qwen3.8-27b"), "Chatbot should not share qwen/qwen3.8-27b quota with AI pipeline");
+  });
 });
