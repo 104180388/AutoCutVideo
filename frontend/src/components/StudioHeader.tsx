@@ -16,9 +16,11 @@ import {
   Sparkles,
   Loader2,
   Plus,
+  ShieldCheck,
 } from "lucide-react";
 import { AccountModal } from "@/components/AccountModal";
 import { ThemeColorPicker } from "@/components/ThemeColorPicker";
+import { isAdminUser } from "@/lib/admin";
 
 interface StudioHeaderProps {
   user: User | null;
@@ -234,6 +236,19 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
             onColorChange={onThemeColorChange}
           />
 
+          {/* Nút Quản trị dành riêng cho ADMIN */}
+          {isAdminUser(user) && (
+            <button
+              type="button"
+              onClick={() => router.push("/admin")}
+              title="Mở trang Quản trị hệ thống (Người dùng, Role & API Key AI)"
+              className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 shadow-2xs transition cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span className="hidden md:inline">Quản trị</span>
+            </button>
+          )}
+
           {/* User Account Dropdown with Avatar */}
           {user && (
             <div className="relative pl-2 border-l border-slate-200/80 dark:border-white/10" ref={dropdownRef}>
@@ -279,6 +294,19 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
 
                   {/* Menu Options */}
                   <div className="space-y-0.5">
+                    {isAdminUser(user) && (
+                      <button
+                        onClick={() => {
+                          setShowDropdown(false);
+                          router.push("/admin");
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 transition font-semibold"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                        <span>Quản trị Admin</span>
+                      </button>
+                    )}
+
                     <button
                       onClick={() => openAccountModal("profile")}
                       className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-slate-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-400 hover:bg-slate-100/80 dark:hover:bg-white/10 transition font-medium"

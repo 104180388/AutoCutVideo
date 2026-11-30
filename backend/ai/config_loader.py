@@ -10,8 +10,9 @@ from typing import Any, Dict, Optional, Tuple
 import yaml
 from dotenv import load_dotenv
 
-# Tải biến môi trường từ .env (ưu tiên cấu hình trong .env hơn biến môi trường hệ thống)
-load_dotenv(override=True)
+# Tải biến môi trường từ .env (ưu tiên .env khi chạy độc lập; khi backend Spring truyền khóa runtime từ DB thì giữ khóa đó)
+_use_process_ai_keys = os.getenv("AUTOCUT_USE_PROCESS_AI_KEYS", "").strip().lower() == "true"
+load_dotenv(override=not _use_process_ai_keys)
 
 
 def load_yaml_config(config_path: Optional[str] = None) -> Dict[str, Any]:

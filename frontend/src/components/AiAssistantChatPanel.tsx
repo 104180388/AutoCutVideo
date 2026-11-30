@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { Segment, Sentence } from "@/types";
+import { fetchAvailableAiProviders, sendAiChatBackend } from "@/lib/admin";
 import {
   Send,
   Sparkles,
@@ -54,7 +55,23 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
 }) => {
   const [selectedModel, setSelectedModel] = useState<AiProvider>("groq");
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
+  const [providerAvailability, setProviderAvailability] = useState<Record<string, boolean>>({});
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchAvailableAiProviders().then((items) => {
+      if (!active || items.length === 0) return;
+      const map: Record<string, boolean> = {};
+      for (const item of items) {
+        map[item.chatModelId] = Boolean(item.available);
+      }
+      setProviderAvailability(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -249,39 +266,34 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
     setIsLoading(true);
 
     try {
-      const resp = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: currentHistory.map((m) => ({
-            role: m.sender === "user" ? "user" : "assistant",
-            content: m.text,
+      const res = await sendAiChatBackend({
+        messages: currentHistory.map((m) => ({
+          role: m.sender === "user" ? "user" : "assistant",
+          content: m.text,
+        })),
+        model: selectedModel,
+        videoContext: {
+          videoTitle,
+          segments: segments.map((s) => ({
+            id: s.id,
+            topic: s.topic,
+            start: s.start,
+            end: s.end,
           })),
-          model: selectedModel,
-          videoContext: {
-            videoTitle,
-            segments: segments.map((s) => ({
-              id: s.id,
-              topic: s.topic,
-              start: s.start,
-              end: s.end,
-            })),
-            transcript: sentences.map((s) => ({
-              id: s.id,
-              text: s.text,
-              start: s.start,
-              end: s.end,
-            })),
-          },
-        }),
+          transcript: sentences.map((s) => ({
+            id: s.id,
+            text: s.text,
+            start: s.start,
+            end: s.end,
+          })),
+        },
       });
 
-      if (!resp.ok) {
-        throw new Error(`Mã lỗi HTTP: ${resp.status}`);
+      if (!res.ok) {
+        throw new Error(res.error || "Không thể kết nối máy chủ AI");
       }
 
-      const data = await resp.json();
-      const botReply = data.reply || "Xin lỗi, hiện tại mình chưa nhận được phản hồi từ mô hình AI.";
+      const botReply = res.reply || "Xin lỗi, hiện tại mình chưa nhận được phản hồi từ mô hình AI.";
 
       setMessages((prev) => [
         ...prev,
@@ -289,7 +301,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
           id: `bot_${Date.now()}`,
           sender: "bot",
           text: botReply,
-          provider: data.provider || AI_MODELS.find((m) => m.id === selectedModel)?.name,
+          provider: res.provider || AI_MODELS.find((m) => m.id === selectedModel)?.name,
         },
       ]);
     } catch {
@@ -300,7 +312,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
           sender: "bot",
           text: `⚠️ Không thể kết nối tới mô hình ${
             AI_MODELS.find((m) => m.id === selectedModel)?.name
-          }. Bạn vui lòng kiểm tra lại kết nối mạng hoặc đổi sang mô hình AI khác ở góc trên nhé!`,
+          }. Bạn vui lòng kiểm tra lại kết nối mạng, API key trong mục Quản trị Admin hoặc đổi sang mô hình AI khác nhé!`,
           provider: "Hệ thống",
         },
       ]);
@@ -393,28 +405,37 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
                 <div className="px-2.5 py-1 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                   Chọn mô hình AI
                 </div>
-                {AI_MODELS.map((item) => (
-                  <button
-                    key={item.id}
-                    onClick={() => {
-                      setSelectedModel(item.id);
-                      setIsModelDropdownOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs sm:text-sm font-medium transition cursor-pointer ${
-                      selectedModel === item.id
-                        ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold"
-                        : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className={`w-2.5 h-2.5 rounded-full ${item.iconBg}`} />
-                      <span className="text-xs sm:text-sm">{item.name}</span>
-                    </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-slate-300 font-semibold">
-                      {item.badge}
-                    </span>
-                  </button>
-                ))}
+                {AI_MODELS.map((item) => {
+                  const unavailable = providerAvailability[item.id] === false;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => {
+                        setSelectedModel(item.id);
+                        setIsModelDropdownOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs sm:text-sm font-medium transition cursor-pointer ${
+                        selectedModel === item.id
+                          ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold"
+                          : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
+                      } ${unavailable ? "opacity-65" : ""}`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span className={`w-2.5 h-2.5 rounded-full ${item.iconBg}`} />
+                        <span className="text-xs sm:text-sm">{item.name}</span>
+                      </div>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-md font-semibold ${
+                          unavailable
+                            ? "bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300"
+                            : "bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-slate-300"
+                        }`}
+                      >
+                        {unavailable ? "Chưa có key" : item.badge}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
