@@ -269,4 +269,13 @@ describe("analyzeVideoBackend", () => {
     assert.ok(!models.includes("openai/gpt-oss-120b"), "Chatbot should not use openai/gpt-oss-120b");
     assert.ok(!models.includes("qwen/qwen3.8-27b"), "Chatbot should not share qwen/qwen3.8-27b quota with AI pipeline");
   });
+
+  it("next.config.mjs sets experimental.proxyTimeout >= 10 minutes so long AI analysis does not HTTP 500 at 30s", async () => {
+    const mod = await import("../next.config.mjs");
+    const cfg = mod.default;
+    assert.ok(
+      typeof cfg?.experimental?.proxyTimeout === "number" && cfg.experimental.proxyTimeout >= 600_000,
+      `Expected experimental.proxyTimeout >= 600000ms, got ${cfg?.experimental?.proxyTimeout}`
+    );
+  });
 });

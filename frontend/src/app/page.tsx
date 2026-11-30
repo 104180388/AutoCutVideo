@@ -28,6 +28,7 @@ import {
   reconcileSelectedSegmentIds,
 } from "@/lib/mergeSelection";
 import { clearAllTimerRefs } from "@/lib/timerManager";
+import { syncSingleClipDuration } from "@/lib/playbackSync";
 
 import { StudioSidebar } from "@/components/StudioSidebar";
 import { StudioHeader } from "@/components/StudioHeader";
@@ -1118,6 +1119,8 @@ export default function Home() {
         duration: realSecs,
       };
     });
+
+    setJoinedVideos((prev) => syncSingleClipDuration(prev, realSecs));
   }, []);
 
   const handleAddVideo = async (newVideo: NewVideoData) => {
@@ -1151,7 +1154,7 @@ export default function Home() {
           videoId: newVideo.videoId,
           title: lessonTitle,
           fileName: newVideo.name,
-          url: newVideo.url,
+          url: authorizedUrl,
           duration: totalSecs,
           startOffset: 0,
           endOffset: totalSecs,
@@ -1229,7 +1232,7 @@ export default function Home() {
         videoId: newVideo.videoId,
         title: lessonTitle,
         fileName: newVideo.name,
-        url: newVideo.url,
+        url: authorizedUrl,
         duration: totalSecs,
         startOffset: 0,
         endOffset: totalSecs,
@@ -1667,6 +1670,8 @@ export default function Home() {
         duration: calculatedTotal,
         sentences: allSentences,
       });
+
+      setJoinedVideos((prev) => syncSingleClipDuration(prev, calculatedTotal));
 
       if (normalizedSegs.length > 0) {
         setActiveSegmentId(normalizedSegs[0].id);

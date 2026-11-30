@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Segment, TranscriptData, JoinedVideoClip } from "@/types";
 import { formatTime, slugify, splitSegment } from "@/lib/utils";
+import { computeScrubTime } from "@/lib/playbackSync";
 import {
   toggleSelectedSegmentId,
   reconcileSelectedSegmentIds,
@@ -214,12 +215,18 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [togglePlay, currentTime, totalDuration, onSeek, onUndo, onRedo, canUndo, canRedo]);
 
+  const getTargetTimeFromPointer = (clientX: number): number => {
+    const el = timelineContainerRef.current;
+    if (!el) return currentTime;
+    const rect = el.getBoundingClientRect();
+    const padRight = typeof window !== "undefined" ? parseFloat(window.getComputedStyle(el).paddingRight) || 0 : 0;
+    return computeScrubTime(clientX, rect.left, rect.width, padRight, totalDuration);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !timelineContainerRef.current) return;
     setIsScrubbing(true);
-    const rect = timelineContainerRef.current.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const targetTime = Number((ratio * totalDuration).toFixed(1));
+    const targetTime = getTargetTimeFromPointer(e.clientX);
     onSeek(targetTime);
 
     const targetSeg = segments.find((s) => targetTime >= s.start && targetTime <= s.end);
@@ -235,17 +242,12 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!timelineContainerRef.current) return;
-    const rect = timelineContainerRef.current.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const targetTime = Number((ratio * totalDuration).toFixed(1));
-
-    if (isScrubbing) {
-      onSeek(targetTime);
-      const targetSeg = segments.find((s) => targetTime >= s.start && targetTime <= s.end);
-      if (targetSeg) {
-        onSelectSegment(targetSeg.id);
-      }
+    if (!isScrubbing || !timelineContainerRef.current) return;
+    const targetTime = getTargetTimeFromPointer(e.clientX);
+    onSeek(targetTime);
+    const targetSeg = segments.find((s) => targetTime >= s.start && targetTime <= s.end);
+    if (targetSeg) {
+      onSelectSegment(targetSeg.id);
     }
   };
 
@@ -793,15 +795,17 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                     onClick={(e) => {
                       e.stopPropagation();
                       onSelectSegment(seg.id);
-                      onSeek(seg.start);
-                      // Mở Modal chi tiết phân đoạn khi click
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onSelectSegment(seg.id);
                       if (onOpenSegmentDetail) {
                         onOpenSegmentDetail(seg, idx + 1);
                       }
                     }}
                     title={`#${idx + 1} ${seg.topic} (${formatTime(seg.end - seg.start)}) ${
                       isAppendedSeg ? "[Nối tiếp]" : ""
-                    } - Nhấp để xem chi tiết`}
+                    } - Nhấp để tua tại chỗ • Nhấp đúp để xem chi tiết`}
                     className={`w-full h-full rounded-xl border transition-all duration-150 flex flex-col justify-between p-2.5 cursor-pointer shadow-2xs overflow-hidden select-none ${
                       isChecked
                         ? "bg-amber-50 dark:bg-amber-950/50 border-amber-500 dark:border-amber-400 ring-2 ring-amber-400/70 z-10 shadow-xs"

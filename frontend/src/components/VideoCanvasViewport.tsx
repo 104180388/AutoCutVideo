@@ -5,6 +5,7 @@ import { Segment, JoinedVideoClip } from "@/types";
 import { formatTime } from "@/lib/utils";
 import { resolvePlayableVideoUrl } from "@/lib/videoLibrary";
 import { getVideoBlob } from "@/lib/videoStorage";
+import { shouldApplyExternalSeek, shouldIgnoreStaleTimeUpdate } from "@/lib/playbackSync";
 import {
   Maximize2,
   Play,
@@ -88,6 +89,9 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
     if (!rawUrl) {
       return resolvePlayableVideoUrl(undefined, fileName);
     }
+    if (rawUrl.startsWith("blob:")) {
+      return rawUrl;
+    }
     return resolvePlayableVideoUrl(rawUrl, fileName);
   }, [rawUrl, activeClip]);
 
@@ -102,6 +106,8 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
 
   useEffect(() => {
     if (activeVideoUrl) {
+      lastReportedTimelineTimeRef.current = null;
+      pendingSeekTargetRef.current = null;
       setVideoSrc(activeVideoUrl);
       setVideoLoadError(null);
     }
@@ -154,6 +160,12 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
   onSeekRef.current = onSeek;
   const onSelectSegmentRef = useRef(onSelectSegment);
   onSelectSegmentRef.current = onSelectSegment;
+  const lastReportedTimelineTimeRef = useRef<number | null>(null);
+  const pendingSeekTargetRef = useRef<number | null>(null);
+
+  const handleSeeked = () => {
+    pendingSeekTargetRef.current = null;
+  };
 
   const handleUserUnmute = () => {
     if (videoRef.current) {
@@ -175,7 +187,11 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
         }
       }
 
-      videoRef.current.currentTime = localTargetTime;
+      const initialSeek = pendingSeekTargetRef.current ?? localTargetTime;
+      if (initialSeek > 0) {
+        pendingSeekTargetRef.current = initialSeek;
+      }
+      videoRef.current.currentTime = initialSeek;
       videoRef.current.volume = isMuted ? 0 : volume / 100;
       videoRef.current.muted = isMuted;
 
@@ -240,13 +256,23 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
   }, [isPlaying]);
 
   useEffect(() => {
-    if (videoRef.current) {
-      const diff = Math.abs(videoRef.current.currentTime - localTargetTime);
-      if (diff > 0.3) {
-        videoRef.current.currentTime = localTargetTime;
-      }
+    const video = videoRef.current;
+    if (!video) return;
+    if (
+      !shouldApplyExternalSeek(
+        video.currentTime,
+        localTargetTime,
+        lastReportedTimelineTimeRef.current,
+        currentTime
+      )
+    ) {
+      return;
     }
-  }, [localTargetTime]);
+    pendingSeekTargetRef.current = localTargetTime;
+    if (video.readyState >= 1) {
+      video.currentTime = localTargetTime;
+    }
+  }, [localTargetTime, currentTime]);
 
   const handleTimeUpdate = () => {
     if (!videoRef.current || !isPlaying) return;
@@ -254,6 +280,8 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
     if (videoRef.current.seeking) return;
 
     const current = videoRef.current.currentTime;
+    if (shouldIgnoreStaleTimeUpdate(current, pendingSeekTargetRef.current)) return;
+    pendingSeekTargetRef.current = null;
     if (activeClip && current > activeClip.duration + 1.0) return;
 
     const timelineTime = activeClip
@@ -271,7 +299,9 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
         const localTarget = activeClip
           ? Math.max(0, Math.min(activeClip.duration, firstSeg.start - activeClip.startOffset))
           : firstSeg.start;
+        pendingSeekTargetRef.current = localTarget;
         videoRef.current.currentTime = localTarget;
+        lastReportedTimelineTimeRef.current = firstSeg.start;
         if (onSeek) onSeek(firstSeg.start);
         if (onSelectSegment) onSelectSegment(firstSeg.id);
         return;
@@ -281,6 +311,7 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
       if (timelineTime >= lastSeg.end) {
         videoRef.current.pause();
         if (onTogglePlay) onTogglePlay();
+        lastReportedTimelineTimeRef.current = lastSeg.end;
         if (onSeek) onSeek(lastSeg.end);
         return;
       }
@@ -298,7 +329,9 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
           const localTarget = activeClip
             ? Math.max(0, Math.min(activeClip.duration, nextSeg.start - activeClip.startOffset))
             : nextSeg.start;
+          pendingSeekTargetRef.current = localTarget;
           videoRef.current.currentTime = localTarget;
+          lastReportedTimelineTimeRef.current = nextSeg.start;
           if (onSeek) onSeek(nextSeg.start);
           if (onSelectSegment) onSelectSegment(nextSeg.id);
           return;
@@ -306,7 +339,8 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
       }
     }
 
-    if (onSeek && Math.abs(timelineTime - currentTime) >= 0.4) {
+    if (onSeek && Math.abs(timelineTime - currentTime) >= 0.2) {
+      lastReportedTimelineTimeRef.current = timelineTime;
       onSeek(timelineTime);
     }
   };
@@ -519,6 +553,7 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
                   src={videoSrc}
                   onLoadedMetadata={handleLoadedMetadata}
                   onTimeUpdate={handleTimeUpdate}
+                  onSeeked={handleSeeked}
                   onEnded={handleEnded}
                   onClick={onTogglePlay}
                   onError={handleVideoError}
