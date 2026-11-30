@@ -30,7 +30,17 @@ import {
   Combine,
   Loader2,
   X,
+  Eye,
+  EyeOff,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
+import {
+  buildWaveformBars,
+  computeWaveformBarState,
+  loadAudioTrackVisible,
+  saveAudioTrackVisible,
+} from "@/lib/audioWaveform";
 
 interface StudioTimelineProps {
   segments: Segment[];
@@ -67,7 +77,10 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   isPlaying,
   canUndo = false,
   canRedo = false,
+  transcript,
   joinedVideos = [],
+  volume = 100,
+  isMuted = false,
   isMergingSelectedClips = false,
   checkedSegmentIds: controlledCheckedIds,
   onCheckedSegmentIdsChange,
@@ -78,6 +91,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   onSelectSegment,
   onUpdateSegments,
   onMergeSelectedClips,
+  onToggleMute,
   onOpenSegmentDetail,
 }) => {
   const [internalPlaying, setInternalPlaying] = useState(false);
@@ -91,6 +105,19 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   }, [onTogglePlay]);
 
   const [zoomLevel, setZoomLevel] = useState(100);
+  const [isAudioTrackVisible, setIsAudioTrackVisible] = useState(true);
+
+  useEffect(() => {
+    setIsAudioTrackVisible(loadAudioTrackVisible());
+  }, []);
+
+  const handleToggleAudioTrack = useCallback(() => {
+    setIsAudioTrackVisible((prev) => {
+      const next = !prev;
+      saveAudioTrackVisible(next);
+      return next;
+    });
+  }, []);
   const [internalCheckedIds, setInternalCheckedIds] = useState<string[]>([]);
   const rawCheckedIds = controlledCheckedIds ?? internalCheckedIds;
 
@@ -373,20 +400,18 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
     return gaps;
   }, [segments, totalDuration]);
 
-  // Audio waveform vertical bars matching emerald green in reference image
-  const waveformBars = useMemo(() => {
-    const count = 90;
-    const bars: number[] = [];
+  // Biên độ sóng âm theo mật độ lời thoại từ transcript và trạng thái phát
+  const waveformBars = useMemo(
+    () =>
+      buildWaveformBars({
+        count: 96,
+        duration: totalDuration,
+        transcript,
+      }),
+    [totalDuration, transcript]
+  );
 
-    for (let i = 0; i < count; i++) {
-      const wave1 = Math.sin(i * 0.28) * 35;
-      const wave2 = Math.cos(i * 0.6) * 20;
-      const noise = Math.abs(Math.sin((i + 1) * 23.7)) * 25;
-      const height = Math.min(95, Math.max(25, Math.round(50 + wave1 + wave2 + noise)));
-      bars.push(height);
-    }
-    return bars;
-  }, []);
+  const isAudioEffectivelyMuted = isMuted || volume <= 0;
 
   // Generate ruler markers: 00:00, 00:53, 01:47, 02:40, 03:34, 04:27, 05:21, 06:14...
   const rulerTicks = useMemo(() => {
@@ -405,10 +430,14 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   // Position of red playhead line
   const playheadPercent = (currentTime / Math.max(1, totalDuration)) * 100;
 
+  const effectiveTimelineHeight = isAudioTrackVisible
+    ? timelineHeight
+    : Math.max(168, timelineHeight - 64);
+
   return (
     <div
-      style={{ height: `${timelineHeight}px` }}
-      className="bg-white/75 dark:bg-black/60 backdrop-blur-md border-t border-slate-200/80 dark:border-white/10 shrink-0 select-none flex flex-col z-20 text-slate-800 dark:text-slate-100 shadow-[0_-1px_3px_rgba(0,0,0,0.02)] relative transition-colors duration-200"
+      style={{ height: `${effectiveTimelineHeight}px` }}
+      className="bg-white/75 dark:bg-black/60 backdrop-blur-md border-t border-slate-200/80 dark:border-white/10 shrink-0 select-none flex flex-col z-20 text-slate-800 dark:text-slate-100 shadow-[0_-1px_3px_rgba(0,0,0,0.02)] relative transition-[height,background-color,border-color] duration-200 ease-out"
     >
       {/* Thanh kéo điều chỉnh độ cao Timeline (Kéo lên kéo xuống) */}
       <div
@@ -633,6 +662,31 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
             </button>
           </div>
 
+          {/* Nút bật/tắt track Âm thanh */}
+          <button
+            type="button"
+            onClick={handleToggleAudioTrack}
+            aria-expanded={isAudioTrackVisible}
+            aria-pressed={isAudioTrackVisible}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-sm font-semibold shadow-2xs transition cursor-pointer ${
+              isAudioTrackVisible
+                ? "border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50"
+                : "border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 text-slate-600 dark:text-slate-300"
+            }`}
+            title={
+              isAudioTrackVisible
+                ? "Ẩn track âm thanh khỏi timeline"
+                : "Hiện track âm thanh trên timeline"
+            }
+          >
+            {isAudioTrackVisible ? (
+              <Eye className="w-4 h-4 shrink-0" />
+            ) : (
+              <EyeOff className="w-4 h-4 shrink-0" />
+            )}
+            <span>Âm thanh</span>
+          </button>
+
           {/* Nút "+ Công cụ" */}
           <button
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 text-sm font-semibold shadow-2xs transition"
@@ -647,7 +701,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
       {/* 2. Multi-Track Timeline Canvas with Red Playhead */}
       <div className="flex bg-white/40 dark:bg-black/30 overflow-x-auto overflow-y-auto relative flex-1 min-h-0">
         {/* Left Track Names: "Nội dung" and "Âm thanh" */}
-        <div className="w-28 bg-white/60 dark:bg-black/40 backdrop-blur-xs shrink-0 flex flex-col select-none z-20 pl-4 pr-2 border-r border-slate-200/80 dark:border-white/10 sticky left-0 text-slate-800 dark:text-slate-100">
+        <div className="w-32 bg-white/60 dark:bg-black/40 backdrop-blur-xs shrink-0 flex flex-col select-none z-20 pl-3 pr-2 border-r border-slate-200/80 dark:border-white/10 sticky left-0 text-slate-800 dark:text-slate-100">
           {/* Ruler space */}
           <div className="h-8" />
 
@@ -663,9 +717,44 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
             Nội dung
           </div>
 
-          {/* Track 2 Label: Âm thanh */}
-          <div className="h-16 flex items-center text-sm font-bold text-slate-800 dark:text-slate-100">
-            Âm thanh
+          {/* Track 2 Label: Âm thanh (có nút tắt tiếng & ẩn nhanh) */}
+          <div
+            aria-hidden={!isAudioTrackVisible}
+            className={`flex items-center justify-between gap-1 text-xs font-bold text-slate-800 dark:text-slate-100 transition-all duration-200 ease-out overflow-hidden ${
+              isAudioTrackVisible ? "h-16 opacity-100" : "h-0 opacity-0 pointer-events-none"
+            }`}
+          >
+            <span className="whitespace-nowrap text-sm">Âm thanh</span>
+            <div className="flex items-center gap-0.5 shrink-0">
+              {onToggleMute && (
+                <button
+                  type="button"
+                  tabIndex={isAudioTrackVisible ? 0 : -1}
+                  onClick={onToggleMute}
+                  className={`p-1 rounded-md transition cursor-pointer ${
+                    isAudioEffectivelyMuted
+                      ? "text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100"
+                      : "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                  }`}
+                  title={isAudioEffectivelyMuted ? "Bật tiếng video" : "Tắt tiếng video"}
+                >
+                  {isAudioEffectivelyMuted ? (
+                    <VolumeX className="w-3.5 h-3.5" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                tabIndex={isAudioTrackVisible ? 0 : -1}
+                onClick={handleToggleAudioTrack}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 transition cursor-pointer"
+                title="Ẩn track âm thanh"
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -898,24 +987,72 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
               })}
           </div>
 
-          {/* Track 2: Âm thanh (Emerald green waveform inside mint pill container) */}
-          <div className="h-16 relative w-full flex items-center py-1">
-            <div className="w-full h-full bg-[#ecfdf5] dark:bg-emerald-950/40 rounded-2xl border border-emerald-200/90 dark:border-emerald-800/60 flex items-center justify-between px-3 gap-0.5 overflow-hidden">
+          {/* Track 2: Âm thanh (Dynamic reactive waveform + smooth show/hide collapse) */}
+          <div
+            aria-hidden={!isAudioTrackVisible}
+            className={`relative w-full flex items-center transition-all duration-200 ease-out overflow-hidden ${
+              isAudioTrackVisible
+                ? "h-16 py-1 opacity-100"
+                : "h-0 py-0 opacity-0 pointer-events-none"
+            }`}
+          >
+            <div
+              className={`w-full h-full rounded-2xl border flex items-center justify-between px-3 gap-0.5 overflow-hidden relative transition-colors duration-200 ${
+                isAudioEffectivelyMuted
+                  ? "bg-slate-100/80 dark:bg-slate-900/50 border-slate-200/90 dark:border-white/10"
+                  : playing
+                  ? "bg-[#ecfdf5] dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700/80 shadow-[inset_0_0_12px_rgba(16,185,129,0.12)]"
+                  : "bg-[#ecfdf5] dark:bg-emerald-950/40 border-emerald-200/90 dark:border-emerald-800/60"
+              }`}
+            >
               {waveformBars.map((height, i) => {
-                const barTime = (i / Math.max(1, waveformBars.length)) * totalDuration;
-                const isInDeletedGap = deletedGaps.some(
-                  (g) => barTime >= g.start && barTime <= g.end
-                );
+                const barState = computeWaveformBarState({
+                  barIndex: i,
+                  barCount: waveformBars.length,
+                  baseHeight: height,
+                  currentTime,
+                  totalDuration,
+                  deletedGaps,
+                  isPlaying: playing,
+                  isMuted,
+                  volume,
+                  isVisible: isAudioTrackVisible,
+                });
+
+                const barStyle: React.CSSProperties & Record<string, string | number> = {
+                  height: `${height}%`,
+                  "--wave-scale": barState.scale,
+                  "--wave-duration": `${barState.animationDurationMs}ms`,
+                  "--wave-delay": `${barState.animationDelayMs}ms`,
+                };
+
+                const barColorClass = barState.isInDeletedGap
+                  ? "bg-slate-300 dark:bg-slate-700 opacity-20"
+                  : isAudioEffectivelyMuted
+                  ? "bg-slate-400/75 dark:bg-slate-600/75"
+                  : barState.isNearPlayhead
+                  ? "bg-emerald-400 dark:bg-emerald-300 shadow-[0_0_8px_rgba(16,185,129,0.55)]"
+                  : barState.isPlayed
+                  ? "bg-[#10b981] dark:bg-emerald-400"
+                  : "bg-emerald-400/60 dark:bg-emerald-600/65";
+
                 return (
                   <div
                     key={i}
-                    style={{ height: `${height}%` }}
-                    className={`w-1 rounded-full shrink-0 transition-all duration-150 ${
-                      isInDeletedGap ? "bg-slate-300 opacity-20" : "bg-[#10b981]"
-                    }`}
+                    style={barStyle}
+                    className={`w-1 rounded-full shrink-0 autocut-wave-bar transition-[transform,background-color,opacity] duration-200 ease-out ${
+                      barState.isAnimating ? "autocut-wave-bar-active" : ""
+                    } ${barColorClass}`}
                   />
                 );
               })}
+
+              {isAudioEffectivelyMuted && (
+                <div className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-white/10 text-[10px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1 shadow-2xs">
+                  <VolumeX className="w-3 h-3 text-rose-500" />
+                  <span>Đã tắt tiếng</span>
+                </div>
+              )}
             </div>
           </div>
 
