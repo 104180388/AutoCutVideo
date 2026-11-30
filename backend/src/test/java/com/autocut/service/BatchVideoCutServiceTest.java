@@ -189,4 +189,64 @@ class BatchVideoCutServiceTest {
                 });
         } catch (Exception ignored) {}
     }
+
+    @Test
+    @DisplayName("6. Cắt 2-4 clip song song và giữ nguyên thứ tự kết quả")
+    void testExecuteJobCutsClipsInParallelAndPreservesOrder() throws Exception {
+        Path dummyVideo = tempDir.resolve("parallel_source.mp4");
+        Files.writeString(dummyVideo, "dummy video bytes");
+
+        java.util.concurrent.atomic.AtomicInteger activeCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger maxConcurrent = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        when(mockVideoCutter.cut(any(File.class), any(File.class), anyDouble(), anyDouble(), anyDouble()))
+            .thenAnswer(inv -> {
+                int current = activeCount.incrementAndGet();
+                maxConcurrent.accumulateAndGet(current, Math::max);
+                try {
+                    Thread.sleep(120);
+                    File out = inv.getArgument(1);
+                    Files.writeString(out.toPath(), "clip");
+                    double s = inv.getArgument(2);
+                    double e = inv.getArgument(3);
+                    return CutResult.success(dummyVideo.toString(), out.getAbsolutePath(), s, e, 120L, 4L);
+                } finally {
+                    activeCount.decrementAndGet();
+                }
+            });
+
+        List<Segment> segments = List.of(
+            new Segment("seg_1", 1, "01", 1, "Bai 1", "bai-1", "S01", "S02", 0.0, 10.0, null),
+            new Segment("seg_2", 1, "01", 2, "Bai 2", "bai-2", "S03", "S04", 10.0, 20.0, null),
+            new Segment("seg_3", 1, "01", 3, "Bai 3", "bai-3", "S05", "S06", 20.0, 30.0, null),
+            new Segment("seg_4", 1, "01", 4, "Bai 4", "bai-4", "S07", "S08", 30.0, 40.0, null)
+        );
+
+        CutRequestDTO req = new CutRequestDTO("parallel_user", "parallel_lesson", dummyVideo.toAbsolutePath().toString(), 40.0, segments);
+        BatchVideoCutService.JobState state = new BatchVideoCutService.JobState(
+            "parallel_job_1", req.user(), req.lesson(), req.videoName(), req.totalDuration(), req.segments()
+        );
+
+        service.executeJob(state);
+
+        assertEquals(CutJobStatus.COMPLETED, state.status);
+        assertEquals(4, state.clips.size());
+        assertTrue(maxConcurrent.get() >= 2 && maxConcurrent.get() <= 4,
+            "Phải cắt song song từ 2 đến 4 clip cùng lúc, thực tế: " + maxConcurrent.get());
+        for (int i = 0; i < 4; i++) {
+            assertEquals(i + 1, state.clips.get(i).index(), "Thứ tự clip phải giữ nguyên sau khi cắt song song");
+        }
+
+        Path lessonDir = Path.of("..", "output", "users", "parallel_user", "parallel_lesson");
+        if (!Files.exists(lessonDir)) {
+            lessonDir = Path.of("output", "users", "parallel_user", "parallel_lesson");
+        }
+        try {
+            Files.walk(lessonDir)
+                .sorted((a, b) -> b.compareTo(a))
+                .forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+        } catch (Exception ignored) {}
+    }
 }

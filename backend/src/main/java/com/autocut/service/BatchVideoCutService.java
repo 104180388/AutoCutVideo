@@ -1,6 +1,7 @@
 package com.autocut.service;
 
 import com.autocut.dto.Models.*;
+import com.autocut.job.JobContext;
 import com.autocut.video.CutResult;
 import com.autocut.video.PathSlugifier;
 import com.autocut.video.VideoCutter;
@@ -21,6 +22,7 @@ import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Service quản lý hàng đợi và điều phối cắt video bài giảng theo lô bất đồng bộ (Thẻ 3.3).
@@ -160,10 +162,32 @@ public class BatchVideoCutService {
         return state != null ? state.toResponse() : null;
     }
 
+    private static final int DEFAULT_CUT_CONCURRENCY = 3;
+
+    /**
+     * Thực thi cắt video theo lô từ {@link com.autocut.job.CutJobHandler} (F09).
+     */
+    public CutJobResponse executeForJobContext(CutRequestDTO request, JobContext ctx) {
+        JobState state = new JobState(
+                ctx.getJobId().toString(),
+                request.user() != null ? request.user() : "admin",
+                request.lesson() != null ? request.lesson() : "BaiGiang",
+                request.videoName(),
+                request.totalDuration(),
+                request.segments()
+        );
+        executeJobInternal(state, ctx);
+        return state.toResponse();
+    }
+
     /**
      * Tiến trình thực thi cắt video nền.
      */
     void executeJob(JobState state) {
+        executeJobInternal(state, null);
+    }
+
+    private void executeJobInternal(JobState state, JobContext ctx) {
         state.status = CutJobStatus.PROCESSING;
         state.message = "Đang khởi tạo thư mục và xác minh video nguồn...";
         log.info("[BatchVideoCutService] Bắt đầu thực thi Job #{}", state.jobId);
@@ -185,59 +209,14 @@ public class BatchVideoCutService {
             }
 
             int total = state.segments.size();
-            for (int i = 0; i < total; i++) {
-                Segment seg = state.segments.get(i);
-                state.current = i + 1;
-                state.message = String.format("Đang cắt phân đoạn %d/%d: %s", i + 1, total, seg.topic());
-                log.info("[BatchVideoCutService] Job #{} [{}/{}]: {} ({}s -> {}s)",
-                    state.jobId, i + 1, total, seg.topic(), seg.start(), seg.end());
+            int parallelism = Math.max(2, Math.min(4, DEFAULT_CUT_CONCURRENCY));
+            cutSegmentsInParallel(state, sourceFile, outputDir, safeUser, safeLesson, parallelism, ctx);
 
-                String safeTopic = PathSlugifier.slugify(seg.topic());
-                if (safeTopic.isBlank()) {
-                    safeTopic = "part_" + (i + 1);
-                }
-                String clipFileName = String.format("%02d_%s.mp4", i + 1, safeTopic);
-                File clipOutputFile = outputDir.resolve(clipFileName).toFile();
-
-                CutResult cutRes = videoCutter.cut(
-                    sourceFile,
-                    clipOutputFile,
-                    seg.start(),
-                    seg.end(),
-                    state.totalDuration
-                );
-
-                if (cutRes.success()) {
-                    String r2Url = null;
-                    if (r2Service != null) {
-                        try {
-                            String r2Key = "users/" + safeUser + "/" + safeLesson + "/cuts/" + clipFileName;
-                            r2Url = r2Service.uploadFile(clipOutputFile.toPath(), r2Key);
-                        } catch (Exception e) {
-                            log.warn("[BatchVideoCutService] Không thể upload clip lên R2: {}", e.getMessage());
-                        }
-                    }
-
-                    CutClipInfo clipInfo = new CutClipInfo(
-                        i + 1,
-                        clipFileName,
-                        seg.topic(),
-                        seg.start(),
-                        seg.end(),
-                        cutRes.start(),
-                        cutRes.end(),
-                        clipOutputFile.length(),
-                        cutRes.executionTimeMs(),
-                        r2Url,
-                        clipOutputFile.getAbsolutePath()
-                    );
-                    state.clips.add(clipInfo);
-                } else {
-                    log.warn("[BatchVideoCutService] Job #{} cắt lỗi clip {}: {}",
-                        state.jobId, clipFileName, cutRes.errorMessage());
-                }
-
-                state.percent = (int) Math.round(((double) (i + 1) / total) * 90.0);
+            if (ctx != null && ctx.isCancelRequested()) {
+                state.status = CutJobStatus.FAILED;
+                state.error = "Tác vụ đã bị huỷ";
+                state.message = "Đã huỷ theo yêu cầu người dùng";
+                return;
             }
 
             // Sinh 2 tệp hồ sơ xuất xưởng (Mục 4 SV1 & Chuẩn B10)
@@ -282,6 +261,102 @@ public class BatchVideoCutService {
             state.status = CutJobStatus.FAILED;
             state.error = e.getMessage();
             state.message = "Đã xảy ra lỗi khi cắt video: " + e.getMessage();
+        }
+    }
+
+    /**
+     * Cắt song song 2–4 clip cùng lúc và giữ nguyên thứ tự kết quả theo chỉ mục phân đoạn.
+     */
+    private void cutSegmentsInParallel(JobState state,
+                                       File sourceFile,
+                                       Path outputDir,
+                                       String safeUser,
+                                       String safeLesson,
+                                       int parallelism,
+                                       JobContext ctx) {
+        int total = state.segments.size();
+        if (total == 0) return;
+
+        CutClipInfo[] orderedResults = new CutClipInfo[total];
+        AtomicInteger completedCount = new AtomicInteger(0);
+        ExecutorService cutPool = Executors.newFixedThreadPool(Math.min(parallelism, total));
+        try {
+            List<CompletableFuture<Void>> futures = new ArrayList<>(total);
+            for (int idx = 0; idx < total; idx++) {
+                final int partIndex = idx;
+                final Segment seg = state.segments.get(partIndex);
+                CompletableFuture<Void> f = CompletableFuture.runAsync(() -> {
+                    if (ctx != null && ctx.isCancelRequested()) {
+                        return;
+                    }
+                    log.info("[BatchVideoCutService] Job #{} [{}/{}] (song song): {} ({}s -> {}s)",
+                            state.jobId, partIndex + 1, total, seg.topic(), seg.start(), seg.end());
+
+                    String safeTopic = PathSlugifier.slugify(seg.topic());
+                    if (safeTopic.isBlank()) {
+                        safeTopic = "part_" + (partIndex + 1);
+                    }
+                    String clipFileName = String.format("%02d_%s.mp4", partIndex + 1, safeTopic);
+                    File clipOutputFile = outputDir.resolve(clipFileName).toFile();
+
+                    CutResult cutRes = videoCutter.cut(
+                            sourceFile,
+                            clipOutputFile,
+                            seg.start(),
+                            seg.end(),
+                            state.totalDuration
+                    );
+
+                    if (cutRes.success()) {
+                        String r2Url = null;
+                        if (r2Service != null) {
+                            try {
+                                String r2Key = "users/" + safeUser + "/" + safeLesson + "/cuts/" + clipFileName;
+                                r2Url = r2Service.uploadFile(clipOutputFile.toPath(), r2Key);
+                            } catch (Exception e) {
+                                log.warn("[BatchVideoCutService] Không thể upload clip lên R2: {}", e.getMessage());
+                            }
+                        }
+
+                        orderedResults[partIndex] = new CutClipInfo(
+                                partIndex + 1,
+                                clipFileName,
+                                seg.topic(),
+                                seg.start(),
+                                seg.end(),
+                                cutRes.start(),
+                                cutRes.end(),
+                                clipOutputFile.length(),
+                                cutRes.executionTimeMs(),
+                                r2Url,
+                                clipOutputFile.getAbsolutePath()
+                        );
+                    } else {
+                        log.warn("[BatchVideoCutService] Job #{} cắt lỗi clip {}: {}",
+                                state.jobId, clipFileName, cutRes.errorMessage());
+                    }
+
+                    int done = completedCount.incrementAndGet();
+                    state.current = done;
+                    int pct = (int) Math.round(((double) done / total) * 90.0);
+                    state.percent = pct;
+                    state.message = String.format("Đang cắt song song %d/%d phân đoạn...", done, total);
+                    if (ctx != null) {
+                        ctx.updateProgress(pct, state.message);
+                    }
+                }, cutPool);
+                futures.add(f);
+            }
+
+            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+        } finally {
+            cutPool.shutdown();
+        }
+
+        for (CutClipInfo info : orderedResults) {
+            if (info != null) {
+                state.clips.add(info);
+            }
         }
     }
 
