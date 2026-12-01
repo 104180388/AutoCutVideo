@@ -306,4 +306,18 @@ class VideoCutterTest {
         assertTrue(cmd.contains("+faststart"), "Phai co +faststart de moov atom o dau");
         assertTrue(cmd.contains("make_zero"), "Phai co make_zero de chong lech timestamp");
     }
+
+    @Test
+    @DisplayName("calculateCutTimeoutSeconds: Tang timeout dong theo do dai clip cho ca stream-copy va re-encode")
+    void testCalculateCutTimeoutSeconds_ScalesWithClipDuration() {
+        VideoCutter defaultCutter = new VideoCutter(new VideoProps());
+
+        // Clip ngan 10s: re-encode giu muc nen 300s, stream-copy toi thieu 120s
+        assertEquals(300, defaultCutter.calculateCutTimeoutSeconds(10.0, false));
+        assertEquals(120, defaultCutter.calculateCutTimeoutSeconds(10.0, true));
+
+        // Clip 8 phut (480s): re-encode >= 1080s (18 phut), stream-copy >= 300s (khong bi cat o 60s)
+        assertEquals(1080, defaultCutter.calculateCutTimeoutSeconds(480.0, false));
+        assertEquals(300, defaultCutter.calculateCutTimeoutSeconds(480.0, true));
+    }
 }

@@ -928,51 +928,68 @@ export default function Home() {
       let allSuccess = true;
       let totalFiles = 0;
       let lastMessage = "";
+      let completedCount = 0;
+      let nextIndex = 0;
+      const topSynced = syncedByName.get(data.video);
+      const concurrency = Math.min(3, mappedAll.length);
 
-      for (let i = 0; i < mappedAll.length; i++) {
-        const segPayload = mappedAll[i];
-        const synced = segPayload.videoName ? syncedByName.get(segPayload.videoName) : undefined;
-        const enrichedSeg = synced
-          ? { ...segPayload, videoHash: synced.sha256, videoUrl: synced.cloudUrl || segPayload.videoUrl }
-          : segPayload;
+      setProgressActionText(
+        mappedAll.length > 1
+          ? `Đang cắt song song ${mappedAll.length} phân đoạn đã chọn...`
+          : `Đang cắt đoạn #1/1: ${mappedAll[0].topic || "Phân đoạn"}...`
+      );
 
-        setProgressActionText(
-          `Đang cắt đoạn #${i + 1}/${mappedAll.length}: ${enrichedSeg.topic || "Phân đoạn"}...`
-        );
+      const runRenderWorker = async () => {
+        while (allSuccess) {
+          const i = nextIndex++;
+          if (i >= mappedAll.length) break;
 
-        const topSynced = syncedByName.get(data.video);
-        const result = await submitRenderSegments({
-          ...data,
-          videoHash: topSynced?.sha256 || currentVideoHash || undefined,
-          videoUrl: topSynced?.cloudUrl || externalVideoUrl || undefined,
-          autoConcat: false,
-          reviewed: true,
-          segments: [enrichedSeg],
-        });
+          const segPayload = mappedAll[i];
+          const synced = segPayload.videoName ? syncedByName.get(segPayload.videoName) : undefined;
+          const enrichedSeg = synced
+            ? { ...segPayload, videoHash: synced.sha256, videoUrl: synced.cloudUrl || segPayload.videoUrl }
+            : segPayload;
 
-        if (!result.success) {
-          allSuccess = false;
-          setProgressError(result.message || "Lỗi khi thực thi cắt video");
-          setProgressSteps((prev) =>
-            prev.map((s) => (s.status === "running" ? { ...s, status: "error" } : s))
+          const result = await submitRenderSegments({
+            ...data,
+            videoHash: topSynced?.sha256 || currentVideoHash || undefined,
+            videoUrl: topSynced?.cloudUrl || externalVideoUrl || undefined,
+            autoConcat: false,
+            reviewed: true,
+            segments: [enrichedSeg],
+          });
+
+          if (!result.success) {
+            if (allSuccess) {
+              allSuccess = false;
+              setProgressError(result.message || "Lỗi khi thực thi cắt video");
+              setProgressSteps((prev) =>
+                prev.map((s) => (s.status === "running" ? { ...s, status: "error" } : s))
+              );
+              showToast("error", `Lỗi: ${result.message}`);
+            }
+            break;
+          }
+
+          const newFiles = result.renderedFiles || [];
+          totalFiles += newFiles.length;
+          lastMessage = result.message;
+          completedCount += 1;
+          if (newFiles.length > 0) {
+            setRenderedClips((prev) => [...prev, ...newFiles]);
+            setTotalRenderedCount((prev) => prev + newFiles.length);
+          }
+          if (result.outputDirectory) {
+            setRenderedOutputDir(result.outputDirectory);
+          }
+          setProgressActionText(
+            `Đã xong ${completedCount}/${mappedAll.length} phân đoạn...`
           );
-          showToast("error", `Lỗi: ${result.message}`);
-          break;
+          setProgressPercent(Math.round((completedCount / mappedAll.length) * 100));
         }
+      };
 
-        const newFiles = result.renderedFiles || [];
-        totalFiles += newFiles.length;
-        lastMessage = result.message;
-        if (newFiles.length > 0) {
-          setRenderedClips((prev) => [...prev, ...newFiles]);
-          setTotalRenderedCount((prev) => prev + newFiles.length);
-        }
-        if (result.outputDirectory) {
-          setRenderedOutputDir(result.outputDirectory);
-        }
-        const pctDone = Math.round(((i + 1) / mappedAll.length) * 100);
-        setProgressPercent(pctDone);
-      }
+      await Promise.all(Array.from({ length: concurrency }, () => runRenderWorker()));
 
       if (renderTimerRef.current) {
         clearInterval(renderTimerRef.current);
@@ -1118,6 +1135,24 @@ export default function Home() {
         duration: realSecs,
       };
     });
+
+    // Đồng bộ độ dài của clip đang mở với thời lượng thật.
+    // Thiếu bước này thì VideoCanvasViewport vẫn kẹp currentTime theo clip.duration cũ
+    // (ví dụ 60s mặc định) nên không tua được quá mốc đó.
+    setJoinedVideos((prev) => {
+      if (prev.length !== 1) return prev;
+      const clip = prev[0];
+      if (Math.abs(clip.duration - realSecs) < 0.1 && Math.abs(clip.endOffset - realSecs) < 0.1) {
+        return prev;
+      }
+      return [
+        {
+          ...clip,
+          duration: realSecs,
+          endOffset: Number((clip.startOffset + realSecs).toFixed(1)),
+        },
+      ];
+    });
   }, []);
 
   const handleAddVideo = async (newVideo: NewVideoData) => {
@@ -1132,7 +1167,7 @@ export default function Home() {
 
     const cleanName = newVideo.name.replace(/\.[^/.]+$/, "");
     const lessonTitle = newVideo.topicTitle || (cleanName.length > 40 ? cleanName.slice(0, 40) : cleanName);
-    const totalSecs = Math.max(1, Number((newVideo.duration || 60).toFixed(1)));
+    const totalSecs = Math.max(1, Number((newVideo.duration || 0).toFixed(1)));
 
     // Nếu AI đã phân tích khi upload: nạp ngay transcript và segments
     if (newVideo.segmentsData && newVideo.segmentsData.segments.length > 0) {
@@ -1439,7 +1474,7 @@ export default function Home() {
 
       for (let i = 0; i < clipsToAnalyze.length; i++) {
         const clip = clipsToAnalyze[i];
-        const clipDur = Math.max(1, clip.duration || 60);
+        const clipDur = Math.max(1, clip.duration || 0);
         let clipSentences: Sentence[] = [];
         let clipSegments: Segment[] = [];
 
