@@ -84,6 +84,7 @@ logs/
 *.dumpstream
 docs/conversations/
 session_summary.txt
+tests/reports/
 
 # 7. IDE & Operating System
 .idea/

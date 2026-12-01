@@ -267,7 +267,7 @@ public class VideoController {
                 publicUrl = r2Service.uploadFile(tempFile, r2Key);
                 log.info("Đã upload video lên Cloudflare R2 thành công: {}", publicUrl);
             } catch (Exception ex) {
-                log.warn("Cloudflare R2 chưa kích hoạt ({}), sử dụng luồng phát cục bộ tại uploads/", ex.getMessage());
+                log.warn("Cloudflare R2 chua kich hoat ({}), su dung luong phat cuc bo tai uploads/", ex.getMessage());
                 publicUrl = "http://localhost:8080/api/video/stream/" + hash;
             }
 
@@ -823,7 +823,7 @@ public class VideoController {
 
 
 
-            log.info("Đang kích hoạt module Python AI cho video '{}' (lesson: '{}')...", videoName, lessonName);
+            log.info("Dang kich hoat module Python AI cho video '{}' (lesson: '{}')...", videoName, lessonName);
 
             ProcessBuilder pb = new ProcessBuilder(command);
 
@@ -900,7 +900,7 @@ public class VideoController {
                 if (!processLog.isBlank()) {
                     for (String line : processLog.split("\\r?\\n")) {
                         if (line.contains("[GEMINI") || line.contains("[GROQ") || line.contains("[SEGMENTER")
-                                || line.contains("[REFINER") || line.contains("[CLI]")) {
+                                || line.contains("[SEGMENT_LLM") || line.contains("[REFINER") || line.contains("[CLI]")) {
                             log.info("[Python AI] {}", line.trim());
                         }
                     }
