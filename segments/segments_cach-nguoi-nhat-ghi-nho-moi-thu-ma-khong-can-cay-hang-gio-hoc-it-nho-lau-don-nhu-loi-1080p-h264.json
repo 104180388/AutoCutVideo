@@ -8,8 +8,8 @@
     "section_no" : 1,
     "section" : "01_gioi-thieu",
     "topic_no" : 1,
-    "topic" : "Tổng quan về đường cong lãng quên và 5 kỹ thuật học tập",
-    "slug" : "tong-quan-va-duong-cong-lang-quen",
+    "topic" : "Tổng quan về vấn đề ghi nhớ và giới thiệu phương pháp học kiểu Nhật",
+    "slug" : "tong-quan-van-de-ghi-nho-va-phuong-phap-hoc-kieu",
     "start_id" : "S0001",
     "end_id" : "S0020",
     "start" : 0.0,
@@ -18,109 +18,109 @@
       "part" : 1,
       "start" : 0.0,
       "end" : 85.24,
-      "file" : "01_tong-quan-va-duong-cong-lang-quen.mp4"
+      "file" : "01_tong-quan-van-de-ghi-nho-va-phuong-phap-hoc-kieu.mp4"
     } ]
   }, {
     "id" : "seg_ai_02",
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 2,
-    "topic" : "Phương pháp Active Recall - Chủ động truy xuất kiến thức",
-    "slug" : "phuong-phap-active-recall",
+    "topic" : "Phương pháp Active Recall - Luyện trí nhớ như Samurai",
+    "slug" : "phuong-phap-active-recall-luyen-tri-nho-nhu-samu",
     "start_id" : "S0021",
-    "end_id" : "S0038",
+    "end_id" : "S0036",
     "start" : 85.24,
     "end" : 160.6,
     "parts" : [ {
       "part" : 1,
       "start" : 85.24,
       "end" : 160.6,
-      "file" : "01_phuong-phap-active-recall.mp4"
+      "file" : "01_phuong-phap-active-recall-luyen-tri-nho-nhu-samu.mp4"
     } ]
   }, {
     "id" : "seg_ai_03",
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 3,
-    "topic" : "Phương pháp Kumon - Chia nhỏ kiến thức và tiến bộ từng bước",
-    "slug" : "phuong-phap-kumon",
-    "start_id" : "S0039",
-    "end_id" : "S0053",
+    "topic" : "Phương pháp Kumon - Học theo từng bước nhỏ",
+    "slug" : "phuong-phap-kumon-hoc-theo-tung-buoc-nho",
+    "start_id" : "S0037",
+    "end_id" : "S0055",
     "start" : 160.6,
-    "end" : 252.0,
+    "end" : 251.6,
     "parts" : [ {
       "part" : 1,
       "start" : 160.6,
-      "end" : 252.0,
-      "file" : "02_phuong-phap-kumon.mp4"
+      "end" : 251.6,
+      "file" : "02_phuong-phap-kumon-hoc-theo-tung-buoc-nho.mp4"
     } ]
   }, {
     "id" : "seg_ai_04",
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 4,
-    "topic" : "Phương pháp Spaced Repetition - Ôn tập ngắt quãng đúng thời điểm",
-    "slug" : "phuong-phap-spaced-repetition",
-    "start_id" : "S0054",
-    "end_id" : "S0077",
-    "start" : 252.0,
-    "end" : 351.21,
+    "topic" : "Phương pháp Spaced Repetition - Ôn tập cách quãng",
+    "slug" : "phuong-phap-spaced-repetition-on-tap-cach-quang",
+    "start_id" : "S0056",
+    "end_id" : "S0079",
+    "start" : 251.6,
+    "end" : 385.21,
     "parts" : [ {
       "part" : 1,
-      "start" : 252.0,
-      "end" : 351.21,
-      "file" : "03_phuong-phap-spaced-repetition.mp4"
+      "start" : 251.6,
+      "end" : 385.21,
+      "file" : "03_phuong-phap-spaced-repetition-on-tap-cach-quang.mp4"
     } ]
   }, {
     "id" : "seg_ai_05",
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 5,
-    "topic" : "Triết lý Kaizen - Cải thiện 1% mỗi ngày",
-    "slug" : "triet-ly-kaizen",
-    "start_id" : "S0078",
-    "end_id" : "S0088",
-    "start" : 351.21,
-    "end" : 441.2,
+    "topic" : "Phương pháp Kaizen - Cải thiện nhỏ bé mỗi ngày",
+    "slug" : "phuong-phap-kaizen-cai-tien-nho-be-moi-ngay",
+    "start_id" : "S0080",
+    "end_id" : "S0097",
+    "start" : 385.21,
+    "end" : 446.71,
     "parts" : [ {
       "part" : 1,
-      "start" : 351.21,
-      "end" : 441.2,
-      "file" : "04_triet-ly-kaizen.mp4"
+      "start" : 385.21,
+      "end" : 446.71,
+      "file" : "04_phuong-phap-kaizen-cai-tien-nho-be-moi-ngay.mp4"
     } ]
   }, {
     "id" : "seg_ai_06",
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 6,
-    "topic" : "Trạng thái Zanshin - Tập trung cao độ và loại bỏ xao nhãng",
-    "slug" : "trang-thai-zanshin",
-    "start_id" : "S0089",
-    "end_id" : "S0110",
-    "start" : 441.2,
+    "topic" : "Phương pháp Zanshin - Tập trung tuyệt đối vào hiện tại",
+    "slug" : "phuong-phap-zanshin-tap-trung-tuyet-doi-vao-hien",
+    "start_id" : "S0098",
+    "end_id" : "S0121",
+    "start" : 446.71,
     "end" : 570.25,
     "parts" : [ {
       "part" : 1,
-      "start" : 441.2,
+      "start" : 446.71,
       "end" : 570.25,
-      "file" : "05_trang-thai-zanshin.mp4"
+      "file" : "05_phuong-phap-zanshin-tap-trung-tuyet-doi-vao-hien.mp4"
     } ]
   }, {
     "id" : "seg_ai_07",
     "section_no" : 3,
     "section" : "03_tong-ket",
     "topic_no" : 7,
-    "topic" : "Tổng kết 5 phương pháp và lời khuyên thực hành",
-    "slug" : "tong-ket-5-phuong-phap",
-    "start_id" : "S0111",
-    "end_id" : "S0119",
+    "topic" : "Tổng kết và kêu gọi hành động",
+    "slug" : "tong-ket-va-keu-goi-hanh-dong",
+    "start_id" : "S0122",
+    "end_id" : "S0130",
     "start" : 570.25,
     "end" : 602.42,
     "parts" : [ {
       "part" : 1,
       "start" : 570.25,
       "end" : 602.42,
-      "file" : "01_tong-ket-5-phuong-phap.mp4"
+      "file" : "01_tong-ket-va-keu-goi-hanh-dong.mp4"
     } ]
   } ]
 }

@@ -2161,15 +2161,22 @@ export default function Home() {
     [handleSelectLibraryCard]
   );
 
-  // Gộp 2 phân đoạn liền kề theo đề xuất của Trợ lý AI
-  const handleMergeSegments = (segIdx1: number, segIdx2: number) => {
-    if (segIdx1 < 0 || segIdx2 >= data.segments.length || segIdx1 >= segIdx2) {
-      return;
+  // Áp dụng thay đổi phân đoạn đã được người dùng xác nhận từ Trợ lý AI
+  const handleApplyChatSegments = (
+    newSegments: Segment[],
+    options?: {
+      action?: "delete" | "merge" | "update";
+      focusSegmentId?: string;
+      summary?: string;
     }
-    const s1 = data.segments[segIdx1];
-    const s2 = data.segments[segIdx2];
-    if (!s1 || !s2) return;
-    handleMergeSelectedClips([s1, s2]);
+  ) => {
+    handleUpdateSegments(newSegments, { action: options?.action });
+    if (options?.focusSegmentId) {
+      setActiveSegmentId(options.focusSegmentId);
+    }
+    if (options?.summary) {
+      showToast("success", `✓ ${options.summary}`);
+    }
   };
 
   if (!isSessionLoaded) {
@@ -2273,12 +2280,19 @@ export default function Home() {
             <AiAssistantChatPanel
               segments={data.segments}
               videoTitle={data.video}
+              lesson={data.lesson}
               activeSegmentId={activeSegmentId}
+              currentTime={currentTime}
+              totalDuration={totalDuration}
+              joinedVideos={joinedVideos}
               sentences={transcript?.sentences || []}
               isAnalyzing={isAnalyzing}
+              canUndo={undoStack.length > 0}
               onAnalyzeAI={handleStartAnalyzeAI}
               onReAnalyzeAI={handleReAnalyzeAI}
-              onMergeSegments={handleMergeSegments}
+              onApplySegments={handleApplyChatSegments}
+              onUndo={handleUndo}
+              onSeek={handleSeek}
               onOpenSegmentDetail={handleOpenSegmentDetail}
             />
           </div>
