@@ -44,6 +44,20 @@ public class VideoEntity {
     @Column(name = "status", length = 30, nullable = false)
     private String status;
 
+    /**
+     * F10 FR-1: 0–100, dùng cho SSE và nhãn thẻ video.
+     *
+     * <p>Kiểu {@code Short} cho khớp cột {@code SMALLINT} trong migration: Hibernate
+     * chạy {@code ddl-auto=validate} nên {@code Integer} sẽ bị từ chối lúc khởi
+     * động ("found smallint, but expecting integer").
+     */
+    @Column(name = "progress", nullable = false)
+    private Short progress = (short) 0;
+
+    /** Job đang chạy cho video này; null khi rảnh. */
+    @Column(name = "current_job_id")
+    private java.util.UUID currentJobId;
+
     @Column(name = "reviewed")
     private Boolean reviewed = false;
 
@@ -96,6 +110,15 @@ public class VideoEntity {
     public void setOutlineText(String outlineText) { this.outlineText = outlineText; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+
+    public Short getProgress() { return progress; }
+
+    public void setProgress(Integer progress) {
+        this.progress = progress == null ? 0 : progress.shortValue();
+    }
+
+    public java.util.UUID getCurrentJobId() { return currentJobId; }
+    public void setCurrentJobId(java.util.UUID currentJobId) { this.currentJobId = currentJobId; }
     public Boolean getReviewed() { return reviewed; }
     public void setReviewed(Boolean reviewed) { this.reviewed = reviewed; }
     public String getErrorMessage() { return errorMessage; }

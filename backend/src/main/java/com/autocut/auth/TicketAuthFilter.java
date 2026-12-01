@@ -89,6 +89,12 @@ public class TicketAuthFilter extends OncePerRequestFilter {
             }
             return null;
         }
+        // F10 FR-6: SSE cho pipeline video. resourceId là videoId, nên vé cấp cho
+        // video khác sẽ không khớp hash và bị từ chối (AC-8).
+        String sseVideoId = matchSsePath(uri);
+        if (sseVideoId != null) {
+            return new TicketTarget("SSE", sseVideoId);
+        }
         if ("/api/video/download-clip".equals(uri)) {
             String path = request.getParameter("path");
             return path != null && !path.isBlank() ? new TicketTarget("DOWNLOAD", path) : null;
@@ -98,6 +104,31 @@ public class TicketAuthFilter extends OncePerRequestFilter {
             return lesson != null && !lesson.isBlank() ? new TicketTarget("DOWNLOAD", lesson) : null;
         }
         return null;
+    }
+
+    /**
+     * Nhận {@code /api/v1/videos/{id}/events} và trả {@code id}.
+     *
+     * <p>Viết tay thay vì {@code @RequestMapping} pattern: filter chạy trước khi
+     * Spring ánh xạ handler, nên không dùng được PathPattern ở đây.
+     */
+    private static String matchSsePath(String uri) {
+        String prefix = "/api/v1/videos/";
+        String suffix = "/events";
+        if (uri == null || !uri.startsWith(prefix) || !uri.endsWith(suffix)) {
+            return null;
+        }
+        String middle = uri.substring(prefix.length(), uri.length() - suffix.length());
+        // Chỉ nhận số: "/events" của đường khác hoặc id có "/" đều loại.
+        if (middle.isEmpty() || middle.contains("/")) {
+            return null;
+        }
+        for (int i = 0; i < middle.length(); i++) {
+            if (!Character.isDigit(middle.charAt(i))) {
+                return null;
+            }
+        }
+        return middle;
     }
 
     private record TicketTarget(String purpose, String resourceId) {

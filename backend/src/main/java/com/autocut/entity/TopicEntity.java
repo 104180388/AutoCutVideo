@@ -47,6 +47,10 @@ public class TopicEntity {
     @Column(name = "status", nullable = false, length = 20)
     private String status = "ACTIVE";
 
+    /** 'AI' khi analyze sinh ra, 'MANUAL' khi người dùng tự tạo (F00 AC-6). */
+    @Column(name = "origin", nullable = false, length = 20)
+    private String origin = "MANUAL";
+
     @Version
     @Column(name = "version")
     private Long version = 0L;
@@ -111,6 +115,9 @@ public class TopicEntity {
     public void setEndTime(Double endTime) { this.endTime = endTime; }
 
     public String getStatus() { return status; }
+
+    public String getOrigin() { return origin; }
+    public void setOrigin(String origin) { this.origin = origin; }
     public void setStatus(String status) { this.status = status; }
 
     public Long getVersion() { return version; }

@@ -53,9 +53,9 @@ class FlywayPostgresContainerTest {
                 .load()
                 .migrate();
 
-        // V1__baseline.sql + V202611251030__auth.sql (F01) + V202612011200__create_jobs.sql (F09)
-        Assertions.assertEquals(3, result.migrationsExecuted,
-                "Migration phải áp đủ 3 migration (V1 + auth + jobs) trên schema rỗng");
+        // V1 baseline + auth (F01) + jobs (F09) + video_pipeline_status (F10)
+        Assertions.assertEquals(4, result.migrationsExecuted,
+                "Migration phải áp đủ 4 migration (V1 + auth + jobs + pipeline) trên schema rỗng");
 
         try (Connection conn = connect()) {
             List<String> tables = listTables(conn);

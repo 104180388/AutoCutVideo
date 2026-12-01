@@ -206,6 +206,17 @@ class WhisperTranscriber:
 
             if total_duration and total_duration > 0:
                 percent = min(100.0, (processed_audio_sec / total_duration) * 100.0)
+                # Phát cho Spring Boot đọc (F10 FR-4) song song với thanh tiến độ bên dưới.
+                # Hàm tự giới hạn 1 lần/2 giây và không cho percent lùi.
+                try:
+                    from .progress import emit_progress
+                except ImportError:
+                    from progress import emit_progress
+                emit_progress(
+                    "whisper",
+                    processed_audio_sec / total_duration,
+                    f"Đã bóc băng {format_duration(processed_audio_sec)}/{format_duration(total_duration)}",
+                )
                 speed_x = processed_audio_sec / elapsed
                 remaining_audio = max(0.0, total_duration - processed_audio_sec)
                 eta_sec = (remaining_audio / speed_x) if speed_x > 0.01 else 0.0

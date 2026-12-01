@@ -766,6 +766,9 @@ def run_backend_analysis(
     from .transcript_refiner import TranscriptRefiner
     is_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
     runtime_cfg = _resolve_runtime_segment_settings()
+    # FR-5: tinh chỉnh LLM chiếm 70-85%; xong bước này là mốc 85.
+    _emit("refine", 1.0, "Đã hiệu đính bản bóc băng")
+
     seg_t0 = time.perf_counter()
     refiner = None
     try:
@@ -803,6 +806,8 @@ def run_backend_analysis(
             logger.error(f"[CLI] Loi phan doan: {summarize_error(e)}")
             raise e
     seg_elapsed = time.perf_counter() - seg_t0
+    # FR-5: phân đoạn 85-100%.
+    _emit("segment", 1.0, "Đã chia xong phân đoạn")
     total_elapsed = time.perf_counter() - pipeline_t0
 
     metrics = refiner.get_metrics_summary() if refiner is not None and hasattr(refiner, "get_metrics_summary") else {}
@@ -822,6 +827,22 @@ def run_backend_analysis(
     # Tự động xuất file json phân đoạn vào thư mục segments/ ngay khi phân tích AI
     save_segments_to_segments_folder(segments_data, lesson or video_name)
 
+    # FR-4b: báo token cho AiUsageService của F15. Không có key thì bỏ qua.
+    try:
+        from .progress import emit_usage
+    except ImportError:
+        from progress import emit_usage
+    try:
+        emit_usage(
+            "ANALYZE",
+            "gemini",
+            models_label or "unknown",
+            int(metrics.get("prompt_tokens", 0)),
+            int(metrics.get("completion_tokens", 0)),
+        )
+    except Exception:
+        pass
+
     result_payload = {
         "status": "SUCCESS",
         "mode": "analyzed",
@@ -832,6 +853,18 @@ def run_backend_analysis(
     out_p = Path(output_path)
     atomic_write_text(out_p, json.dumps(result_payload, ensure_ascii=False, separators=(",", ":")))
     del result_payload
+
+
+def _emit(stage, ratio, message=""):
+    """Phát tiến độ cho Spring Boot; lỗi phát tiến độ không được làm hỏng job."""
+    try:
+        from .progress import emit_progress
+    except ImportError:
+        from progress import emit_progress
+    try:
+        emit_progress(stage, ratio, message)
+    except Exception:
+        pass
 
 
 def main():

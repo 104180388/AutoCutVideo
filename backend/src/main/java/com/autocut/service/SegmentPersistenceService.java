@@ -73,6 +73,18 @@ public class SegmentPersistenceService {
      */
     @Transactional
     public int saveSegmentsToDatabase(Long videoId, List<Segment> segments) {
+        return saveSegmentsToDatabase(videoId, segments, "MANUAL");
+    }
+
+    /**
+     * F10 FR-2: analyze phải upsert kết quả với {@code origin='AI'} trước khi gửi
+     * sự kiện {@code done}, để client thấy ngay topic có {@code topicId} thật.
+     *
+     * <p>Chỉ thêm tham số thay vì viết hàm song song: thân hàm đã xoá-cascade rồi
+     * ghi lại; hai đường ghi sẽ lệch nhau và AC-1 (id không đổi) không còn đúng.
+     */
+    @Transactional
+    public int saveSegmentsToDatabase(Long videoId, List<Segment> segments, String origin) {
         if (videoId == null || segments == null || segments.isEmpty()) {
             log.warn("Bỏ qua lưu DB: videoId null hoặc segments rỗng");
             return 0;
@@ -123,6 +135,7 @@ public class SegmentPersistenceService {
                 double end = Math.max(start + 0.1, s.end()); // Ràng buộc end_time > start_time
 
                 TopicEntity topicEntity = new TopicEntity(secEntity, topNo, topicPos++, title, slug, startId, endId, start, end);
+                topicEntity.setOrigin(origin != null ? origin : "MANUAL");
 
                 if (s.parts() != null && !s.parts().isEmpty()) {
                     for (VideoPart part : s.parts()) {

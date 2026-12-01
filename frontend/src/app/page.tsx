@@ -28,6 +28,7 @@ import {
   reconcileSelectedSegmentIds,
 } from "@/lib/mergeSelection";
 import { clearAllTimerRefs } from "@/lib/timerManager";
+import { useVideoEvents } from "@/lib/useVideoEvents";
 
 import { StudioSidebar } from "@/components/StudioSidebar";
 import { StudioHeader } from "@/components/StudioHeader";
@@ -280,6 +281,9 @@ export default function Home() {
   const renderTimerRef = useRef<NodeJS.Timeout | null>(null);
   const analyzeTickerRef = useRef<NodeJS.Timeout | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+
+  // F10 FR-7: tiến độ thật qua SSE. Chỉ mở kết nối khi đang phân tích và đã có videoId.
+  const liveEvents = useVideoEvents(currentVideoId ?? null, isAnalyzing);
 
   // Tiến độ Cắt Video & Tải File Xuất Bản (Export & Analysis Progress Modal)
   const [isProgressModalOpen, setIsProgressModalOpen] = useState<boolean>(false);
@@ -1363,12 +1367,33 @@ export default function Home() {
     ];
     setProgressSteps(initialSteps);
 
-    let tickerP = 15;
+    // F10 AC-6: tiến độ lấy từ SSE thật, không còn số ngẫu nhiên.
+    // startedRef giữ mốc 15% ban đầu cho tới khi server gửi mốc đầu tiên.
+    const startedAt = Date.now();
     analyzeTickerRef.current = setInterval(() => {
-      tickerP = Math.min(85, tickerP + Math.floor(Math.random() * 8) + 4);
-      setProgressPercent(tickerP);
-      if (tickerP >= 30 && tickerP < 60) {
-        setProgressActionText("Đang bóc băng lời thoại bằng mô hình Whisper cho từng video...");
+      if (liveEvents.percent > 0 || liveEvents.error) return;
+      // Chờ tối đa 5 giây rồi giữ nguyên 15%: nếu job chưa kịp khởi động thì
+      // thanh tiến độ đứng yên, không tự bò lên như trước.
+      if (Date.now() - startedAt > 5000) return;
+      setProgressPercent(15);
+    }, 600);
+
+    try {
+      const totalSecs = Math.max(
+        5,
+        data.segments.reduce((max, s) => Math.max(max, s.end), 0)
+      );
+
+    // Nối sự kiện SSE vào thanh tiến độ và danh sách bước.
+    const livePercent = liveEvents.percent;
+    const liveStage = liveEvents.stage;
+    const liveError = liveEvents.error;
+    useEffect(() => {
+      if (livePercent > 0) {
+        setProgressPercent((prev) => Math.max(prev, livePercent));
+      }
+      if (liveStage === "whisper") {
+        setProgressActionText("Đang bóc băng lời thoại bằng mô hình Whisper...");
         setProgressSteps((prev) =>
           prev.map((s) => {
             if (s.id === "step-probe") return { ...s, status: "completed" };
@@ -1376,7 +1401,7 @@ export default function Home() {
             return s;
           })
         );
-      } else if (tickerP >= 60) {
+      } else if (liveStage === "segment" || liveStage === "refine") {
         setProgressActionText("Đang phân chia chủ đề AI và đồng bộ mốc thời gian nối tiếp...");
         setProgressSteps((prev) =>
           prev.map((s) => {
@@ -1386,13 +1411,11 @@ export default function Home() {
           })
         );
       }
-    }, 600);
-
-    try {
-      const totalSecs = Math.max(
-        5,
-        data.segments.reduce((max, s) => Math.max(max, s.end), 0)
-      );
+      if (liveError) {
+        setProgressActionText(`Lỗi: ${liveError.message}`);
+        setIsAnalyzing(false);
+      }
+    }, [livePercent, liveStage, liveError]);
 
       const finalizeAnalysisSuccess = async (segCount: number, sentCount: number) => {
         if (analyzeTickerRef.current) {
