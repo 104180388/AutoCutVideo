@@ -36,6 +36,7 @@ public class JobWorker {
 
     private final JobQueue queue;
     private final JobRepository repository;
+    private final QuotaService quotaService;
     private final Map<JobType, JobHandler> handlers = new EnumMap<>(JobType.class);
     private final Map<JobType, ExecutorService> executors = new EnumMap<>(JobType.class);
 
@@ -44,6 +45,7 @@ public class JobWorker {
 
     public JobWorker(JobQueue queue,
                      JobRepository repository,
+                     QuotaService quotaService,
                      List<JobHandler> handlerList,
                      @Value("${autocut.jobs.worker-id:local}") String workerId,
                      @Value("${autocut.jobs.per-user-running:2}") int perUserRunning,
@@ -52,6 +54,7 @@ public class JobWorker {
                      @Value("${autocut.jobs.concurrency.ANALYZE:2}") int analyzeConcurrency) {
         this.queue = queue;
         this.repository = repository;
+        this.quotaService = quotaService;
         this.workerId = workerId;
         this.perUserRunning = perUserRunning;
 
@@ -148,6 +151,9 @@ public class JobWorker {
             if (written == 0) {
                 log.warn("Job {} đã bị worker khác tiếp quản — bỏ kết quả của lần chạy này", id);
             } else {
+                // FR-9b: fencing thắng thì mới chốt chỗ hạn mức. Worker cũ ghi
+                // trượt (written == 0) không được commit hộ lần chạy mới.
+                quotaService.commit(id);
                 log.info("Job {} xong", id);
             }
         } catch (RetryableJobException ex) {
@@ -159,6 +165,8 @@ public class JobWorker {
             log.error("Job {} lỗi không thử lại được: {}", id, ex.getMessage());
             if (written == 0) {
                 log.warn("Job {} đã bị tiếp quản, không ghi lỗi", id);
+            } else {
+                quotaService.release(id);
             }
         } finally {
             running.remove(id);

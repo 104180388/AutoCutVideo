@@ -25,15 +25,22 @@ public class JobService {
 
     private final JobRepository repository;
     private final JobQueue queue;
+    private final QuotaService quotaService;
 
-    public JobService(JobRepository repository, JobQueue queue) {
+    public JobService(JobRepository repository, JobQueue queue, QuotaService quotaService) {
         this.repository = repository;
         this.queue = queue;
+        this.quotaService = quotaService;
     }
 
     /** Tạo job ở trạng thái QUEUED và trả về ngay để client theo dõi. */
     @Transactional
     public JobEntity enqueue(JobType type, Long ownerId, Long videoId, String payload, int estimatedMinutes) {
+        // FR-9b: giữ chỗ hạn mức TRONG CÙNG transaction với INSERT job. Ném
+        // QuotaExceededException ở đây thì cả hai cùng rollback, không sinh job
+        // mồ côi đã ăn hạn mức.
+        quotaService.reserveForJob(ownerId, type, estimatedMinutes);
+
         JobEntity job = new JobEntity();
         job.setType(type);
         job.setStatus(JobStatus.QUEUED);
