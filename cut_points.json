@@ -171,22 +171,22 @@
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0035",
-    "time" : 151.0,
+    "time" : 149.89,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0036",
-    "time" : 160.6,
+    "time" : 160.36,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0037",
-    "time" : 164.6,
+    "time" : 164.36,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0038",
-    "time" : 167.46,
+    "time" : 167.32,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
@@ -196,451 +196,396 @@
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0040",
-    "time" : 176.0,
+    "time" : 176.08,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0041",
-    "time" : 177.29,
+    "time" : 177.5,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0042",
-    "time" : 183.39,
+    "time" : 183.38,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0043",
-    "time" : 185.8,
+    "time" : 185.88,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0044",
-    "time" : 192.2,
+    "time" : 192.26,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0045",
-    "time" : 200.34,
+    "time" : 195.62,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0046",
-    "time" : 205.8,
+    "time" : 200.42,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0047",
-    "time" : 215.0,
+    "time" : 205.86,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0048",
-    "time" : 221.1,
+    "time" : 210.98,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0049",
-    "time" : 223.4,
+    "time" : 215.06,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0050",
-    "time" : 229.4,
+    "time" : 221.22,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0051",
-    "time" : 233.4,
+    "time" : 223.54,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0052",
-    "time" : 238.6,
+    "time" : 229.52,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0053",
-    "time" : 243.6,
+    "time" : 233.7,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0054",
-    "time" : 247.93,
+    "time" : 238.96,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0055",
-    "time" : 251.6,
+    "time" : 243.9,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0056",
-    "time" : 255.6,
+    "time" : 248.02,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0057",
-    "time" : 258.16,
+    "time" : 251.5,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0058",
-    "time" : 262.6,
+    "time" : 255.5,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0059",
-    "time" : 266.14,
+    "time" : 257.91,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0060",
-    "time" : 268.7,
+    "time" : 262.1,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0061",
-    "time" : 276.0,
+    "time" : 265.87,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0062",
-    "time" : 277.7,
+    "time" : 268.5,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0063",
-    "time" : 279.64,
+    "time" : 276.22,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0064",
-    "time" : 287.56,
+    "time" : 277.75,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0065",
-    "time" : 289.96,
+    "time" : 279.5,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0066",
-    "time" : 296.88,
+    "time" : 287.4,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0067",
-    "time" : 304.62,
+    "time" : 297.3,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0068",
-    "time" : 307.21,
+    "time" : 304.43,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0069",
-    "time" : 314.21,
+    "time" : 307.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0070",
-    "time" : 320.21,
+    "time" : 309.41,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0071",
-    "time" : 323.21,
+    "time" : 314.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0072",
-    "time" : 329.21,
+    "time" : 320.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0073",
-    "time" : 334.21,
+    "time" : 323.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0074",
-    "time" : 338.21,
+    "time" : 329.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0075",
-    "time" : 346.21,
+    "time" : 332.25,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0076",
-    "time" : 351.21,
+    "time" : 334.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0077",
-    "time" : 356.21,
+    "time" : 338.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0078",
-    "time" : 368.21,
+    "time" : 340.66,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0079",
-    "time" : 385.21,
+    "time" : 346.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0080",
-    "time" : 387.01,
+    "time" : 351.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0081",
-    "time" : 395.01,
+    "time" : 356.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0082",
-    "time" : 397.41,
+    "time" : 360.34,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0083",
-    "time" : 398.91,
+    "time" : 368.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0084",
-    "time" : 404.01,
+    "time" : 398.2,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0085",
-    "time" : 408.11,
+    "time" : 426.21,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0086",
-    "time" : 412.31,
+    "time" : 434.55,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0087",
-    "time" : 416.91,
+    "time" : 442.55,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0088",
-    "time" : 422.01,
+    "time" : 446.67,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
     "after_id" : "S0089",
-    "time" : 426.41,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0090",
-    "time" : 434.75,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0091",
-    "time" : 442.81,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0092",
-    "time" : 443.61,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0093",
-    "time" : 444.07,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0094",
-    "time" : 444.68,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0095",
-    "time" : 445.04,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0096",
-    "time" : 445.89,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0097",
-    "time" : 446.71,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0098",
-    "time" : 446.81,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0099",
-    "time" : 454.34,
-    "score" : 1,
-    "reasons" : [ "RANH_GIOI_CO_BAN" ]
-  }, {
-    "after_id" : "S0100",
     "time" : 460.95,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0101",
+    "after_id" : "S0090",
     "time" : 465.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0102",
+    "after_id" : "S0091",
     "time" : 469.65,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0103",
+    "after_id" : "S0092",
     "time" : 472.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0104",
+    "after_id" : "S0093",
     "time" : 478.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0105",
+    "after_id" : "S0094",
     "time" : 483.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0106",
+    "after_id" : "S0095",
     "time" : 488.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0107",
+    "after_id" : "S0096",
     "time" : 493.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0108",
+    "after_id" : "S0097",
     "time" : 500.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0109",
+    "after_id" : "S0098",
     "time" : 504.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0110",
+    "after_id" : "S0099",
     "time" : 511.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0111",
+    "after_id" : "S0100",
     "time" : 514.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0112",
+    "after_id" : "S0101",
     "time" : 522.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0113",
+    "after_id" : "S0102",
     "time" : 527.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0114",
+    "after_id" : "S0103",
     "time" : 533.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0115",
+    "after_id" : "S0104",
     "time" : 538.71,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0116",
+    "after_id" : "S0105",
     "time" : 545.75,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0117",
+    "after_id" : "S0106",
     "time" : 549.75,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0118",
+    "after_id" : "S0107",
     "time" : 556.75,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0119",
+    "after_id" : "S0108",
     "time" : 560.75,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0120",
+    "after_id" : "S0109",
     "time" : 566.75,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0121",
+    "after_id" : "S0110",
     "time" : 570.25,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0122",
+    "after_id" : "S0111",
     "time" : 573.91,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0123",
+    "after_id" : "S0112",
     "time" : 575.91,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0124",
+    "after_id" : "S0113",
     "time" : 578.51,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0125",
+    "after_id" : "S0114",
     "time" : 587.89,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0126",
+    "after_id" : "S0115",
     "time" : 589.99,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0127",
+    "after_id" : "S0116",
     "time" : 592.59,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0128",
+    "after_id" : "S0117",
     "time" : 594.79,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]
   }, {
-    "after_id" : "S0129",
+    "after_id" : "S0118",
     "time" : 596.31,
     "score" : 1,
     "reasons" : [ "RANH_GIOI_CO_BAN" ]

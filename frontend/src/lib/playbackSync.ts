@@ -26,10 +26,24 @@ export function computeScrubTime(
   return Number((ratio * Math.max(0, totalDuration)).toFixed(1));
 }
 
+const DEFAULT_PENDING_SEEK_MAX_WAIT_MS = 1500;
+
+/**
+ * Kẹp mốc tua vào khoảng hợp lệ `[0, mediaDuration]` khi biết thời lượng thực của thẻ `<video>`.
+ */
+export function clampSeekTarget(targetTime: number, mediaDuration?: number): number {
+  const safeTarget = Number.isFinite(targetTime) ? Math.max(0, targetTime) : 0;
+  if (typeof mediaDuration === "number" && Number.isFinite(mediaDuration) && mediaDuration > 0) {
+    return Number(Math.min(mediaDuration, safeTarget).toFixed(2));
+  }
+  return Number(safeTarget.toFixed(2));
+}
+
 /**
  * Quyết định có nên ép gán `video.currentTime = targetTime` hay không.
  * Bỏ qua khi `currentTimelineTime` chính là mốc vừa do `onTimeUpdate` tự báo lên
- * để triệt tiêu vòng lặp tự kéo lùi khung hình (stutter) khi đang phát.
+ * VÀ `videoTime` vẫn đang nằm sát mốc đó (< 1.0s), tránh vừa gây giật khi phát
+ * vừa vô tình chặn thao tác người dùng tua quay lại một mốc cũ đã từng phát qua.
  */
 export function shouldApplyExternalSeek(
   videoTime: number,
@@ -39,7 +53,8 @@ export function shouldApplyExternalSeek(
 ): boolean {
   if (
     lastReportedTime !== null &&
-    Math.abs(currentTimelineTime - lastReportedTime) < 0.05
+    Math.abs(currentTimelineTime - lastReportedTime) < 0.05 &&
+    Math.abs(videoTime - targetTime) < 1.0
   ) {
     return false;
   }
@@ -48,16 +63,39 @@ export function shouldApplyExternalSeek(
 
 /**
  * Bỏ qua các event `timeupdate` cũ bắn ra trong lúc trình duyệt đang thực hiện seek bất đồng bộ,
- * tránh kéo giật playhead quay ngược về vị trí trước khi tua.
+ * có giới hạn thời gian tối đa (`maxWaitMs`) để không bao giờ khóa cứng playhead nếu trình duyệt
+ * tự kẹp mốc tua gần cuối video hoặc keyframe.
  */
 export function shouldIgnoreStaleTimeUpdate(
   videoTime: number,
-  pendingSeekTarget: number | null
+  pendingSeekTarget: number | null,
+  ageMs = 0,
+  maxWaitMs: number = DEFAULT_PENDING_SEEK_MAX_WAIT_MS
 ): boolean {
-  if (pendingSeekTarget === null) {
+  if (pendingSeekTarget === null || ageMs >= maxWaitMs) {
     return false;
   }
   return Math.abs(videoTime - pendingSeekTarget) > 0.6;
+}
+
+/**
+ * Chỉ giải phóng khóa `pendingSeek` trong `onSeeked` khi trình duyệt đã thực sự khớp mốc mới nhất
+ * (không bị một event `seeked` cũ từ thao tác kéo trước đó xóa nhầm) hoặc khóa đã quá hạn.
+ */
+export function shouldClearPendingSeek(
+  videoTime: number,
+  pendingSeekTarget: number | null,
+  isSeeking: boolean,
+  ageMs = 0,
+  maxWaitMs: number = DEFAULT_PENDING_SEEK_MAX_WAIT_MS
+): boolean {
+  if (pendingSeekTarget === null || ageMs >= maxWaitMs) {
+    return true;
+  }
+  if (isSeeking) {
+    return false;
+  }
+  return Math.abs(videoTime - pendingSeekTarget) <= 0.8;
 }
 
 /**

@@ -91,6 +91,7 @@ export interface ParsedChatActionsResult {
   seekActions: SeekAction[];
   rejectedReasons: string[];
   hasUnclosedActionBlock: boolean;
+  llmRequestedConfirm?: boolean;
 }
 
 export interface ChatActionValidationOptions {
@@ -647,6 +648,76 @@ function normalizeRawAction(
   }
 }
 
+function deduplicateSharedBoundaryActions(
+  actions: ChatTimelineAction[],
+  segments: ChatSegmentContext[],
+  joinedVideos: JoinedVideoClip[]
+): ChatTimelineAction[] {
+  const result: ChatTimelineAction[] = [];
+
+  for (const action of actions) {
+    if (action.type !== "adjust_boundary") {
+      result.push(action);
+      continue;
+    }
+
+    const curIdx = segments.findIndex((s) => s.id === action.segmentId);
+    if (curIdx < 0) {
+      result.push(action);
+      continue;
+    }
+    const curSeg = segments[curIdx];
+    const curTarget = resolveAdjustTargetTime(action, curSeg);
+    if (curTarget === undefined) {
+      result.push(action);
+      continue;
+    }
+
+    const duplicateIdx = result.findIndex((prev) => {
+      if (prev.type !== "adjust_boundary") return false;
+      const prevIdx = segments.findIndex((s) => s.id === prev.segmentId);
+      if (prevIdx < 0) return false;
+      const prevSeg = segments[prevIdx];
+      const prevTarget = resolveAdjustTargetTime(prev, prevSeg);
+      if (prevTarget === undefined || Math.abs(prevTarget - curTarget) >= 0.05) return false;
+
+      // Trùng hệt cùng 1 phân đoạn & cùng 1 biên
+      if (prev.segmentId === action.segmentId && prev.edge === action.edge) return true;
+
+      // Cặp ranh giới chung liền kề (#k.end và #(k+1).start) cùng mốc mới
+      if (
+        prev.edge === "end" &&
+        action.edge === "start" &&
+        curIdx === prevIdx + 1 &&
+        isContiguousSameVideo(prevSeg, curSeg, joinedVideos)
+      ) {
+        return true;
+      }
+      if (
+        prev.edge === "start" &&
+        action.edge === "end" &&
+        prevIdx === curIdx + 1 &&
+        isContiguousSameVideo(curSeg, prevSeg, joinedVideos)
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    if (duplicateIdx >= 0) {
+      const existing = result[duplicateIdx];
+      if (existing.type === "adjust_boundary" && !existing.syncNeighbor) {
+        result[duplicateIdx] = { ...existing, syncNeighbor: true };
+      }
+      continue;
+    }
+
+    result.push(action);
+  }
+
+  return result;
+}
+
 /**
  * Tách block ```autocut-actions``` khỏi câu trả lời của LLM và kiểm tra hợp lệ từng action.
  */
@@ -655,9 +726,11 @@ export function parseChatActionsResponse(
   segments: ChatSegmentContext[],
   options: ChatActionValidationOptions = {}
 ): ParsedChatActionsResult {
-  const actions: ChatTimelineAction[] = [];
+  const rawValidActions: ChatTimelineAction[] = [];
   const seekActions: SeekAction[] = [];
   const rejectedReasons: string[] = [];
+  let sawConfirmTrue = false;
+  let sawConfirmFalse = false;
 
   const blocks: string[] = [];
   let cleanReply = rawReply.replace(ACTION_BLOCK_REGEX, (_full, body: string) => {
@@ -683,10 +756,14 @@ export function parseChatActionsResponse(
 
     const items = Array.isArray(parsed) ? parsed : [parsed];
     for (const item of items) {
+      if (isRecord(item) && typeof item.confirm === "boolean") {
+        if (item.confirm) sawConfirmTrue = true;
+        else sawConfirmFalse = true;
+      }
       const normalized = normalizeRawAction(item, segments, options);
       if (!normalized) continue;
       if (normalized.kind === "action") {
-        actions.push(normalized.action);
+        rawValidActions.push(normalized.action);
       } else if (normalized.kind === "seek") {
         seekActions.push(normalized.action);
       } else {
@@ -695,13 +772,74 @@ export function parseChatActionsResponse(
     }
   }
 
+  const actions = deduplicateSharedBoundaryActions(
+    rawValidActions,
+    segments,
+    options.joinedVideos || []
+  );
+
+  const llmRequestedConfirm = sawConfirmTrue ? true : sawConfirmFalse ? false : undefined;
+
   return {
     cleanReply,
     actions,
     seekActions,
     rejectedReasons,
     hasUnclosedActionBlock,
+    llmRequestedConfirm,
   };
+}
+
+function isAdvisoryOrQuestionQuery(userQuery: string): boolean {
+  const norm = normalizeForSearch(userQuery || "").trim();
+  if (!norm) return true;
+  if (/(goi y|de xuat|tu van|co nen|nen .* khong|kiem tra xem|xu ly sao|lam sao|the nao|thu xem|xem giup)/.test(norm)) {
+    return true;
+  }
+  const hasExplicitEditVerb =
+    /(gop|tach|chinh|dieu chinh|lui|tien|doi ten|cat |chuyen |xoa)/.test(norm);
+  if (norm.endsWith("?") && !hasExplicitEditVerb) {
+    return true;
+  }
+  return false;
+}
+
+function isTimelineEditQuery(userQuery: string): boolean {
+  const norm = normalizeForSearch(userQuery || "");
+  return /(gop|tach|chinh|dieu chinh|lui|tien|doi ten|xoa|cat .* giay|chuyen .* giay|bat dau|ket thuc|ranh gioi)/.test(
+    norm
+  );
+}
+
+/**
+ * Quyết định thông minh khi nào cần hỏi xác nhận người dùng trước khi sửa timeline:
+ * - BẮT BUỘC xác nhận: xóa đoạn (`delete_segment`), sửa nhiều thao tác (`>1`), câu hỏi tư vấn/gợi ý,
+ *   hoặc khi AI tự đánh dấu mơ hồ (`confirm: true`).
+ * - TỰ ÁP DỤNG NGAY (kèm nút Hoàn tác): 1 lệnh chỉnh sửa rõ ràng, cụ thể, an toàn.
+ */
+export function shouldRequireConfirmation(
+  actions: ChatTimelineAction[],
+  userQuery: string,
+  llmRequestedConfirm?: boolean
+): boolean {
+  if (!actions || actions.length === 0) return false;
+  if (actions.length > 1) return true;
+  if (actions.some((a) => a.type === "delete_segment")) return true;
+  if (llmRequestedConfirm === true) return true;
+  if (isAdvisoryOrQuestionQuery(userQuery)) return true;
+
+  // Nếu LLM không khai báo rõ confirm cho split_segment và câu lệnh không nêu mốc cụ thể hoặc không phải tách lại đoạn vừa gộp -> hỏi trước cho an toàn
+  const single = actions[0];
+  if (llmRequestedConfirm === undefined && single.type === "split_segment") {
+    const norm = normalizeForSearch(userQuery || "");
+    const hasExplicitTimeOrResplit =
+      /(\d+\s*(?:p|phut|:|s|giay)|lai nhu cu|vua roi|vua gop|hai doan|2 doan)/.test(norm);
+    if (!hasExplicitTimeOrResplit) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -778,8 +916,23 @@ export function applyChatActions(
   let primaryActionType: "merge" | "delete" | "update" = "update";
   let focusSegmentId: string | undefined;
   const summaries: string[] = [];
+  const syncedBoundaries = new Set<string>();
 
   for (const action of actions) {
+    // Nếu action adjust_boundary này đã được action liền trước đồng bộ đúng tới cùng mốc mục tiêu -> bỏ qua an toàn thay vì hủy cả batch
+    if (action.type === "adjust_boundary") {
+      const preIdx = working.findIndex((s) => s.id === action.segmentId);
+      if (preIdx >= 0) {
+        const preTarget = resolveAdjustTargetTime(action, working[preIdx]);
+        if (
+          preTarget !== undefined &&
+          syncedBoundaries.has(`${action.segmentId}:${action.edge}:${preTarget}`)
+        ) {
+          continue;
+        }
+      }
+    }
+
     const check = validateChatAction(action, working, options);
     if (!check.ok) {
       return { ok: false, reason: check.reason };
@@ -828,6 +981,7 @@ export function applyChatActions(
           options.sentences
         );
         working[idx] = updatedSeg;
+        syncedBoundaries.add(`${seg.id}:${action.edge}:${targetTime}`);
 
         if (action.edge === "end" && idx < working.length - 1) {
           const nextSeg = working[idx + 1];
@@ -836,6 +990,7 @@ export function applyChatActions(
               rebuildSegmentParts({ ...nextSeg, start: targetTime }, idx + 2),
               options.sentences
             );
+            syncedBoundaries.add(`${nextSeg.id}:start:${targetTime}`);
           }
         } else if (action.edge === "start" && idx > 0) {
           const prevSeg = working[idx - 1];
@@ -844,6 +999,7 @@ export function applyChatActions(
               rebuildSegmentParts({ ...prevSeg, end: targetTime }, idx),
               options.sentences
             );
+            syncedBoundaries.add(`${prevSeg.id}:end:${targetTime}`);
           }
         }
 
@@ -1123,36 +1279,33 @@ export function selectRelevantTranscript(
 }
 
 /**
- * Xây dựng System Prompt cho Chatbot AutoCut với nguyên tắc Đề xuất hướng giải quyết → Xác nhận → Thực thi.
+ * Xây dựng System Prompt gọn nhẹ cho Chatbot AutoCut với chính sách xác nhận thông minh
+ * (tự áp dụng lệnh rõ ràng an toàn kèm Undo; đề xuất hướng giải quyết & hỏi xác nhận với lệnh xóa/mơ hồ/gợi ý).
  */
 export function buildChatSystemPrompt(
   videoContext: ChatVideoContext | undefined,
   latestUserQuery: string
 ): string {
-  let systemPrompt = `Bạn là Trợ lý AI AutoCut - trợ lý biên tập video, bóc băng giọng nói và quản lý timeline chuyên nghiệp.
-Nhiệm vụ của bạn:
-1. Giải đáp thắc mắc về nội dung video, tóm tắt chính xác theo phân đoạn và bóc băng transcript.
-2. Hỗ trợ người dùng chỉnh sửa phân đoạn trực tiếp trên timeline (gộp đoạn liền kề, dời mốc bắt đầu/kết thúc, tách đoạn, đổi tên, xóa đoạn, hoặc nhảy tới mốc thời gian).
-3. Luôn trả lời bằng tiếng Việt thân thiện, rõ ràng, gãy gọn, tập trung vào video đang chỉnh sửa.
+  let systemPrompt = `Bạn là Trợ lý AI AutoCut - trợ lý biên tập video & timeline chuyên nghiệp. Trả lời tiếng Việt ngắn gọn, rõ ràng.
 
-[QUY TẮC BẮT BUỘC TRƯỚC KHI THAO TÁC TIMELINE]:
-- KHÔNG BAO GIỜ khẳng định "đã thực hiện xong" khi mới đề xuất. Hệ thống chỉ áp dụng thay đổi sau khi người dùng xác nhận.
-- Trước mọi thao tác sửa timeline, luôn trình bày ngắn gọn theo 3 ý:
-  1. Hướng giải quyết đề xuất (làm gì và vì sao; nếu yêu cầu mơ hồ như "lùi 1 giây cho phân đoạn 1" trong khi đoạn #1 đang bắt đầu ở 00:00 thì giải thích rõ và đề xuất phương án hợp lý như lùi mốc kết thúc).
-  2. Thay đổi dự kiến (Trước → Sau: số thứ tự đoạn, mốc thời gian mm:ss, tiêu đề).
-  3. Câu hỏi xác nhận rõ ràng (ví dụ: "Bạn xác nhận để mình áp dụng thay đổi này lên timeline chứ?").
-- Nếu người dùng muốn thao tác timeline hợp lệ, gắn ĐÚNG 1 block JSON ở cuối câu trả lời theo định dạng:
+[QUY TẮC THAO TÁC TIMELINE]:
+- TUYỆT ĐỐI KHÔNG gọi function calling / tool native (hệ thống không đăng ký tool). Chỉ xuất tối đa 1 block markdown \`\`\`autocut-actions NGAY TRONG câu trả lời (KHÔNG đợi tin nhắn sau mới xuất).
+- Chọn trường "confirm" thông minh:
+  + "confirm": false (áp dụng ngay kèm nút Hoàn tác): khi người dùng ra lệnh RÕ RÀNG, CỤ THỂ, AN TOÀN (vd: gộp #1 và #2, tách lại đoạn vừa gộp, chỉnh #5 bắt đầu lúc 5p52, cắt 2s cuối #4 sang đầu #5, đổi tên). Trả lời gọn 1-2 câu mô tả thay đổi, không cần hỏi xác nhận lại.
+  + "confirm": true (đề xuất hướng giải quyết & hỏi xác nhận trước): khi XÓA phân đoạn (delete_segment), người dùng chỉ hỏi gợi ý/tư vấn, yêu cầu MƠ HỒ phải suy đoán mốc/biên (vd "lùi 1s đoạn 1" khi #1 đang ở 00:00), hoặc cần nhiều thao tác. Khi đó nêu ngắn gọn hướng giải quyết, Trước → Sau và hỏi xác nhận.
+- QUY TẮC DỜI RANH GIỚI CHUNG: Chuyển thời gian giữa 2 đoạn liền kề (vd "phân đoạn 5 bắt đầu từ 5p52" -> 5*60+52 = 352.0s; hoặc "cắt 2s cuối #4 vào đầu #5") CHỈ xuất ĐÚNG 1 action adjust_boundary với "syncNeighbor": true (hệ thống tự cập nhật đoạn liền kề). KHÔNG xuất 2 adjust_boundary cho cùng 1 ranh giới và KHÔNG dùng split_segment + merge_segments để dời mốc.
+- Định dạng block (chỉ số 1-based #1..#N):
 \`\`\`autocut-actions
 [ ... ]
 \`\`\`
-Các loại action hỗ trợ (dùng chỉ số 1-based theo danh sách phân đoạn #1..#N):
-- Gộp phân đoạn liền kề: {"type":"merge_segments","fromIndex":2,"toIndex":3,"newTopic":"Tên mới ngắn gọn"}
-- Dời mốc start/end: {"type":"adjust_boundary","segmentIndex":1,"edge":"end","deltaSeconds":-1,"syncNeighbor":true} (hoặc dùng "newTime":29.0)
-- Tách phân đoạn: {"type":"split_segment","segmentIndex":2,"splitTime":50.0,"firstTopic":"Tên phần 1","secondTopic":"Tên phần 2"}
-- Đổi tên phân đoạn: {"type":"rename_segment","segmentIndex":1,"newTopic":"Tên mới"}
-- Xóa phân đoạn: {"type":"delete_segment","segmentIndex":4}
-- Gợi ý nghe thử mốc thời gian (không sửa timeline): {"type":"seek","time":70.0,"label":"Điểm nối #2 & #3"}
-- Nếu chỉ trả lời hỏi đáp/tóm tắt thông thường hoặc yêu cầu không khả thi (vd: gộp 2 đoạn không liền kề), KHÔNG xuất block autocut-actions mà giải thích rõ lý do và gợi ý hướng xử lý thay thế.`;
+Schema:
+- Gộp liền kề: {"type":"merge_segments","fromIndex":1,"toIndex":2,"newTopic":"Tên gọn","confirm":false}
+- Dời mốc start/end: {"type":"adjust_boundary","segmentIndex":5,"edge":"start","newTime":352.0,"syncNeighbor":true,"confirm":false} (hoặc "deltaSeconds":-2)
+- Tách đoạn: {"type":"split_segment","segmentIndex":1,"splitTime":50.0,"firstTopic":"Phần 1","secondTopic":"Phần 2","confirm":false}
+- Đổi tên: {"type":"rename_segment","segmentIndex":1,"newTopic":"Tên mới","confirm":false}
+- Xóa đoạn (luôn confirm:true): {"type":"delete_segment","segmentIndex":4,"confirm":true}
+- Nhảy playhead (chỉ xem): {"type":"seek","time":70.0,"label":"Mốc 01:10"}
+- Nếu chỉ hỏi đáp/tóm tắt hoặc yêu cầu không khả thi, KHÔNG xuất block autocut-actions.`;
 
   if (!videoContext) {
     return systemPrompt;
@@ -1161,13 +1314,15 @@ Các loại action hỗ trợ (dùng chỉ số 1-based theo danh sách phân đ
   const segments = videoContext.segments || [];
   const totalDuration = resolveEffectiveDuration(segments, videoContext.totalDuration);
 
-  systemPrompt += `\n\n[DỮ LIỆU VIDEO HIỆN TẠI]:
-- Tên video: ${videoContext.videoTitle || "Chưa đặt tên"}
-- Bài học: ${videoContext.lesson || "Mặc định"}
-- Tổng thời lượng: ${totalDuration > 0 ? `${totalDuration.toFixed(1)}s (${formatTime(totalDuration)})` : "Chưa xác định"}`;
+  systemPrompt += `\n\n[VIDEO HIỆN TẠI]:
+- Tên: ${videoContext.videoTitle || "Chưa đặt tên"} | Thời lượng: ${
+    totalDuration > 0 ? `${totalDuration.toFixed(1)}s (${formatTime(totalDuration)})` : "Chưa rõ"
+  }`;
 
   if (typeof videoContext.currentTime === "number" && Number.isFinite(videoContext.currentTime)) {
-    systemPrompt += `\n- Playhead hiện tại: ${videoContext.currentTime.toFixed(1)}s (${formatTime(videoContext.currentTime)})`;
+    systemPrompt += ` | Playhead hiện tại: ${videoContext.currentTime.toFixed(1)}s (${formatTime(
+      videoContext.currentTime
+    )})`;
   }
 
   if (segments.length > 0) {
@@ -1175,28 +1330,29 @@ Các loại action hỗ trợ (dùng chỉ số 1-based theo danh sách phân đ
       ? segments.findIndex((s) => s.id === videoContext.activeSegmentId)
       : -1;
     if (activeIdx >= 0) {
-      systemPrompt += `\n- Phân đoạn đang chọn: #${activeIdx + 1} ("${segments[activeIdx].topic}")`;
+      systemPrompt += `\n- Đang chọn: #${activeIdx + 1} ("${segments[activeIdx].topic}")`;
     }
 
-    systemPrompt += `\n- Danh sách ${segments.length} phân đoạn hiện tại trên Timeline:`;
+    systemPrompt += `\n- ${segments.length} phân đoạn:`;
     segments.forEach((seg, idx) => {
-      const videoTag = typeof seg.videoIndex === "number" ? ` [Video ${seg.videoIndex}]` : "";
+      const videoTag = typeof seg.videoIndex === "number" ? ` [V${seg.videoIndex}]` : "";
       systemPrompt += `\n  #${idx + 1} [${seg.start.toFixed(1)}s -> ${seg.end.toFixed(1)}s] (${formatTime(seg.start)}-${formatTime(seg.end)})${videoTag}: "${seg.topic}"`;
     });
   }
 
   const transcript = videoContext.transcript || [];
   if (transcript.length > 0) {
+    const maxTranscriptLines = isTimelineEditQuery(latestUserQuery) ? 8 : 18;
     const selected = selectRelevantTranscript(
       transcript,
       segments,
       latestUserQuery,
       videoContext.activeSegmentId,
-      24
+      maxTranscriptLines
     );
-    systemPrompt += `\n- Bóc băng transcript liên quan (${selected.length}/${transcript.length} câu thoại):`;
+    systemPrompt += `\n- Transcript liên quan (${selected.length}/${transcript.length} câu thoại):`;
     selected.forEach((sent) => {
-      systemPrompt += `\n  [${sent.start.toFixed(1)}s - ${sent.end.toFixed(1)}s] ${sent.text}`;
+      systemPrompt += `\n  [${sent.start.toFixed(1)}s-${sent.end.toFixed(1)}s] ${sent.text}`;
     });
   }
 

@@ -9,6 +9,7 @@ import {
   describeChatAction,
   parseChatActionsResponse,
   selectRelevantTranscript,
+  shouldRequireConfirmation,
 } from "../src/lib/chatActions.ts";
 
 const FRONTEND_ROOT = path.resolve(import.meta.dirname, "..");
@@ -318,6 +319,103 @@ describe("applyChatActions", () => {
     assert.equal(badSplit.rejectedReasons.length, 1);
   });
 
+  it("deduplicates twin adjust_boundary actions on the same shared boundary so confirm never fails", () => {
+    const segments = makeSegments();
+    // LLM returns BOTH #2.end=68 and #3.start=68 for the shared boundary between #2 and #3
+    const rawReply = [
+      "Mình sẽ dời ranh giới giữa #2 và #3 về 01:08.",
+      "```autocut-actions",
+      JSON.stringify([
+        { type: "adjust_boundary", segmentIndex: 2, edge: "end", newTime: 68, syncNeighbor: true },
+        { type: "adjust_boundary", segmentIndex: 3, edge: "start", newTime: 68, syncNeighbor: true },
+      ]),
+      "```",
+    ].join("\n");
+
+    const parsed = parseChatActionsResponse(rawReply, segments, { totalDuration: 160 });
+    assert.equal(parsed.actions.length, 1, "Redundant twin boundary action should be deduplicated");
+
+    const res = applyChatActions(segments, parsed.actions, {
+      totalDuration: 160,
+      sentences: makeSentences(),
+    });
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+    assert.equal(res.segments[1].end, 68);
+    assert.equal(res.segments[2].start, 68);
+
+    // Even if two twin actions are passed directly to applyChatActions, the already-synced twin must not fail the batch
+    const directRes = applyChatActions(
+      segments,
+      [
+        { type: "adjust_boundary", segmentId: "seg_2", segmentIndex: 2, edge: "end", newTime: 68, syncNeighbor: true },
+        { type: "adjust_boundary", segmentId: "seg_3", segmentIndex: 3, edge: "start", newTime: 68, syncNeighbor: true },
+      ],
+      { totalDuration: 160, sentences: makeSentences() }
+    );
+    assert.equal(directRes.ok, true);
+    if (!directRes.ok) return;
+    assert.equal(directRes.segments[1].end, 68);
+    assert.equal(directRes.segments[2].start, 68);
+  });
+
+  it("shouldRequireConfirmation auto-applies clear safe commands but requires confirmation for delete, advice, ambiguity, or multi-actions", () => {
+    const segments = makeSegments();
+    const adjustAction = parseChatActionsResponse(
+      'OK\n```autocut-actions\n[{"type":"adjust_boundary","segmentIndex":3,"edge":"start","newTime":68,"confirm":false}]\n```',
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(adjustAction.llmRequestedConfirm, false);
+    assert.equal(
+      shouldRequireConfirmation(adjustAction.actions, "chỉnh phân đoạn 3 bắt đầu từ 1p08", adjustAction.llmRequestedConfirm),
+      false,
+      "Direct clear adjust_boundary command should auto-apply"
+    );
+
+    // Advisory / suggestion query must ALWAYS require confirmation even if LLM says confirm:false
+    assert.equal(
+      shouldRequireConfirmation(adjustAction.actions, "gợi ý xem nên chỉnh đoạn 3 thế nào?", false),
+      true
+    );
+
+    // LLM explicitly flagging ambiguity (confirm: true) must ALWAYS require confirmation
+    const ambiguous = parseChatActionsResponse(
+      'Đề xuất\n```autocut-actions\n[{"type":"adjust_boundary","segmentIndex":1,"edge":"end","deltaSeconds":-1,"confirm":true}]\n```',
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(ambiguous.llmRequestedConfirm, true);
+    assert.equal(
+      shouldRequireConfirmation(ambiguous.actions, "lùi 1 giây cho đoạn 1", ambiguous.llmRequestedConfirm),
+      true
+    );
+
+    // Destructive delete_segment must ALWAYS require confirmation regardless of wording
+    const delAction = parseChatActionsResponse(
+      'Xóa\n```autocut-actions\n[{"type":"delete_segment","segmentIndex":4,"confirm":false}]\n```',
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(
+      shouldRequireConfirmation(delAction.actions, "xóa phân đoạn 4 ngay", delAction.llmRequestedConfirm),
+      true
+    );
+
+    // Multi-action batch (>1 action) must ALWAYS require confirmation
+    const multiActions = [
+      ...adjustAction.actions,
+      ...parseChatActionsResponse(
+        'Đổi tên\n```autocut-actions\n[{"type":"rename_segment","segmentIndex":1,"newTopic":"Mới"}]\n```',
+        segments
+      ).actions,
+    ];
+    assert.equal(
+      shouldRequireConfirmation(multiActions, "chỉnh đoạn 3 và đổi tên đoạn 1", false),
+      true
+    );
+  });
+
   it("rename_segment updates topic, slug, and parts file; delete_segment prevents deleting the last segment", () => {
     const segments = makeSegments();
     const renameParsed = parseChatActionsResponse(
@@ -406,8 +504,31 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     assert.match(prompt, /autocut-actions/);
     assert.match(prompt, /xác nhận/i);
     assert.match(prompt, /hướng giải quyết/i);
+    assert.match(prompt, /NGAY TRONG/i);
+    assert.match(prompt, /KHÔNG gọi.*tool|function calling/i);
     assert.match(prompt, /#2 \[30\.0s -> 70\.0s\]/);
     assert.match(prompt, /Playhead hiện tại: 45\.0s/);
+    assert.match(prompt, /"confirm"/);
+  });
+
+  it("buildChatSystemPrompt uses a compact transcript budget for direct timeline edit commands to stay under Groq TPM", () => {
+    const segments = makeSegments();
+    const manySentences = Array.from({ length: 40 }, (_, i) => ({
+      id: `S${String(i + 1).padStart(4, "0")}`,
+      start: i * 4,
+      end: i * 4 + 3.5,
+      text: `Câu thoại số ${i + 1} khá dài để kiểm tra ngân sách token prompt.`,
+    }));
+    const editPrompt = buildChatSystemPrompt(
+      { videoTitle: "Bai01.mp4", totalDuration: 160, segments, transcript: manySentences },
+      "chỉnh phân đoạn 3 bắt đầu từ 1p08"
+    );
+    const match = editPrompt.match(/\((\d+)\/40 câu thoại\)/);
+    assert.ok(match, "Expected transcript count summary in prompt");
+    assert.ok(
+      Number(match[1]) <= 8,
+      `Timeline edit commands should send <= 8 transcript sentences to save Groq TPM, got ${match[1]}`
+    );
   });
 
   it("chat route, chat panel, and page.tsx wire propose-confirm-execute flow without hardcoded #2 & #3 button", () => {
@@ -420,6 +541,8 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
 
     assert.match(routeSrc, /buildChatSystemPrompt/);
     assert.match(routeSrc, /parseChatActionsResponse/);
+    assert.match(routeSrc, /shouldRequireConfirmation/);
+    assert.match(routeSrc, /messages\.slice\(-6\)/);
     assert.doesNotMatch(routeSrc, /transcript\.slice\(0,\s*15\)/);
     assert.doesNotMatch(routeSrc, /generativelanguage\.googleapis\.com|api\.openai\.com|api\.anthropic\.com/);
 
@@ -428,6 +551,7 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     assert.match(panelSrc, /applyChatActions/);
     assert.match(panelSrc, /classifyConfirmationIntent/);
     assert.match(panelSrc, /Xác nhận thực hiện/);
+    assert.match(panelSrc, /requiresConfirmation/);
 
     assert.match(pageSrc, /onApplySegments=\{handleApplyChatSegments\}/);
     assert.match(pageSrc, /onUndo=\{handleUndo\}/);

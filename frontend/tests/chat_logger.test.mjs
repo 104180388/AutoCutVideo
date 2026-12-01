@@ -25,6 +25,14 @@ describe("chatLogger", () => {
 
   it("classifies rate limit, auth, context length, server, and network errors cleanly", () => {
     assert.equal(
+      classifyChatError({
+        status: 400,
+        errorBody:
+          '{"error":{"message":"Tool choice is none, but model called a tool","code":"tool_use_failed"}}',
+      }),
+      "TOOL_USE_FAILED"
+    );
+    assert.equal(
       classifyChatError({ status: 429, errorBody: '{"error":{"code":"rate_limit_exceeded"}}' }),
       "RATE_LIMIT"
     );
@@ -123,5 +131,6 @@ describe("chatLogger", () => {
     assert.match(routeSrc, /CHAT-TRUNCATED/);
     assert.match(routeSrc, /CHAT-DONE/);
     assert.match(routeSrc, /CHAT-FAILED/);
+    assert.match(routeSrc, /TOOL_USE_FAILED/);
   });
 });

@@ -586,4 +586,30 @@ class VideoControllerTest {
         Assertions.assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failRes.getStatusCode());
         Assertions.assertTrue(String.valueOf(failRes.getBody()).contains("FFmpeg exit 1"));
     }
+
+    @Test
+    void testStreamVideo_OpenEndedRange_CapsChunkAt2MB() throws Exception {
+        String fakeHash = "e".repeat(64);
+        Path uploadDir = Paths.get("uploads");
+        Files.createDirectories(uploadDir);
+        Path fakeVideo = uploadDir.resolve(fakeHash + "_seek_range_test.mp4");
+        int totalSize = 3 * 1024 * 1024; // 3 MB
+        Files.write(fakeVideo, new byte[totalSize]);
+
+        try {
+            org.springframework.mock.web.MockHttpServletResponse mockResp =
+                    new org.springframework.mock.web.MockHttpServletResponse();
+            controller.streamVideo(fakeHash, "bytes=0-", mockResp);
+
+            Assertions.assertEquals(HttpStatus.PARTIAL_CONTENT.value(), mockResp.getStatus());
+            Assertions.assertEquals("bytes", mockResp.getHeader("Accept-Ranges"));
+            Assertions.assertEquals(
+                    "bytes 0-" + (2 * 1024 * 1024 - 1) + "/" + totalSize,
+                    mockResp.getHeader("Content-Range")
+            );
+            Assertions.assertEquals(2 * 1024 * 1024, mockResp.getContentAsByteArray().length);
+        } finally {
+            Files.deleteIfExists(fakeVideo);
+        }
+    }
 }

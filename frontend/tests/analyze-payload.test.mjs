@@ -257,8 +257,9 @@ describe("analyzeVideoBackend", () => {
     }
   });
 
-  it("/api/chat uses openai/gpt-oss-20b as default Groq chatbot model without sharing pipeline models", () => {
-    // Updated spec: user explicitly set chatbot default model to openai/gpt-oss-20b and removed model selector
+  it("/api/chat uses openai/gpt-oss-20b as default Groq chatbot model with accessible non-pipeline fallback", () => {
+    // Updated spec: Groq key returns 404 for llama-3.3-70b-versatile / llama-3.1-8b-instant;
+    // openai/gpt-oss-120b is accessible on Groq and no longer used by the AI pipeline (which uses Gemini + qwen/qwen3.8-27b).
     const chatSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/app/api/chat/route.ts"),
       "utf-8"
@@ -267,7 +268,8 @@ describe("analyzeVideoBackend", () => {
     assert.ok(match, "candidateModels array must be defined in /api/chat route");
     const models = [...match[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     assert.equal(models[0], "openai/gpt-oss-20b");
-    assert.ok(!models.includes("openai/gpt-oss-120b"), "Chatbot should not use openai/gpt-oss-120b");
+    assert.ok(!models.includes("llama-3.3-70b-versatile"), "llama-3.3-70b-versatile returns 404 on this Groq key");
+    assert.ok(!models.includes("llama-3.1-8b-instant"), "llama-3.1-8b-instant returns 404 on this Groq key");
     assert.ok(!models.includes("qwen/qwen3.8-27b"), "Chatbot should not share qwen/qwen3.8-27b quota with AI pipeline");
     assert.match(chatSrc, /reasoning_effort/, "gpt-oss reasoning model must set reasoning_effort to avoid empty content");
   });

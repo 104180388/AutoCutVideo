@@ -1838,6 +1838,8 @@ public class VideoController {
         return ResponseEntity.ok(Map.of("status", "SUCCESS", "deletedFiles", deleted));
     }
 
+    private static final long MAX_OPEN_RANGE_CHUNK_BYTES = 2L * 1024 * 1024;
+
     /**
      * Trả tệp media kèm hỗ trợ HTTP Range (206) để trình duyệt tải nối tiếp,
      * resume khi mất mạng và tua được khi phát. Không có Range → trả 200 như cũ.
@@ -1859,6 +1861,10 @@ public class VideoController {
 
         if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
             String spec = rangeHeader.substring("bytes=".length()).trim();
+            int comma = spec.indexOf(',');
+            if (comma >= 0) {
+                spec = spec.substring(0, comma).trim();
+            }
             int dash = spec.indexOf('-');
             if (dash >= 0) {
                 String rawStart = spec.substring(0, dash).trim();
@@ -1868,6 +1874,9 @@ public class VideoController {
                         start = Long.parseLong(rawStart);
                         if (!rawEnd.isEmpty()) {
                             end = Long.parseLong(rawEnd);
+                        } else {
+                            // Giới hạn mỗi chunk mở (bytes=start-) tối đa 2MB để kéo tua nhanh không nghẽn luồng Tomcat
+                            end = Math.min(length - 1, start + MAX_OPEN_RANGE_CHUNK_BYTES - 1);
                         }
                     } else if (!rawEnd.isEmpty()) {
                         // "bytes=-500" = 500 byte cuối

@@ -3,12 +3,16 @@ import { describe, it } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  clampSeekTarget,
   computeScrubTime,
   parseByteRange,
   shouldApplyExternalSeek,
+  shouldClearPendingSeek,
   shouldIgnoreStaleTimeUpdate,
   syncSingleClipDuration,
 } from "../src/lib/playbackSync.ts";
+import { resolveProtectedStreamUrl } from "../src/lib/api.ts";
+import { setAccessToken } from "../src/lib/http.ts";
 
 describe("Main timeline seek & scrubbing fixes", () => {
   it("computeScrubTime subtracts right padding so playhead aligns with pointer", () => {
@@ -28,15 +32,67 @@ describe("Main timeline seek & scrubbing fixes", () => {
 
     // User seeks within 0.02s of current video position: no-op
     assert.equal(shouldApplyExternalSeek(120.01, 120.0, 10.4, 120.0), false);
+
+    // BUG FIX: After seeking away to 50s while paused, seeking BACK to 10.4 (old lastReportedTime)
+    // MUST still seek because videoTime (50.0) is far from target (10.4)!
+    assert.equal(shouldApplyExternalSeek(50.0, 10.4, 10.4, 10.4), true);
   });
 
-  it("shouldIgnoreStaleTimeUpdate drops old pre-seek timeupdate frames until seek settles", () => {
+  it("shouldIgnoreStaleTimeUpdate drops old pre-seek timeupdate frames and expires stale locks safely", () => {
     // Pending user seek to 120s; stale frame at 10.5s must be ignored
     assert.equal(shouldIgnoreStaleTimeUpdate(10.5, 120.0), true);
     // Once video reaches ~120s, resume reporting
     assert.equal(shouldIgnoreStaleTimeUpdate(120.1, 120.0), false);
     // No pending seek => never ignore
     assert.equal(shouldIgnoreStaleTimeUpdate(10.5, null), false);
+    // If browser clamped seek or seeked never fired after >1500ms, release lock so playhead never freezes
+    assert.equal(shouldIgnoreStaleTimeUpdate(118.5, 120.0, 1600), false);
+  });
+
+  it("clampSeekTarget & shouldClearPendingSeek protect rapid scrubs and end-of-video clamping", () => {
+    assert.equal(clampSeekTarget(605.0, 598.4), 598.4);
+    assert.equal(clampSeekTarget(-3, 598.4), 0);
+    assert.equal(clampSeekTarget(120.0, Number.NaN), 120.0);
+
+    // Older seeked event settled at 50s while latest pending seek target is 120s => do NOT clear!
+    assert.equal(shouldClearPendingSeek(50.0, 120.0, false, 100), false);
+    // Settled near latest target 120s => clear!
+    assert.equal(shouldClearPendingSeek(119.8, 120.0, false, 100), true);
+    // Expired lock => clear!
+    assert.equal(shouldClearPendingSeek(50.0, 120.0, false, 1600), true);
+  });
+
+  it("resolveProtectedStreamUrl supports forceRefresh=true to replace expired 5-minute STREAM ticket", async (t) => {
+    const prevFetch = globalThis.fetch;
+    setAccessToken("jwt-stream-refresh-token");
+    t.after(() => {
+      setAccessToken(null);
+      globalThis.fetch = prevFetch;
+    });
+
+    const hash = "b".repeat(64);
+    let ticketCalls = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith("/api/v1/auth/tickets")) {
+        ticketCalls += 1;
+        return new Response(JSON.stringify({ ticket: `fresh_ticket_${ticketCalls}` }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const expiredUrl = `http://localhost:8080/api/video/stream/${hash}?ticket=expired_old_ticket`;
+    // Without forceRefresh: keeps existing ticket
+    assert.equal(await resolveProtectedStreamUrl(expiredUrl), expiredUrl);
+    assert.equal(ticketCalls, 0);
+
+    // With forceRefresh=true: strips old ticket and issues a new one
+    const refreshed = await resolveProtectedStreamUrl(expiredUrl, true);
+    assert.equal(ticketCalls, 1);
+    assert.equal(refreshed.includes("expired_old_ticket"), false);
+    assert.equal(refreshed.includes("ticket=fresh_ticket_1"), true);
   });
 
   it("syncSingleClipDuration updates single clip duration & endOffset so seeking is never clamped at stale 60s", () => {
@@ -104,14 +160,30 @@ describe("Main timeline seek & scrubbing fixes", () => {
     }
   });
 
-  it("VideoCanvasViewport uses playbackSync guards, handles onSeeked, and preserves live blob URLs", () => {
+  it("VideoCanvasViewport uses playbackSync guards, coalesces rapid seeks, refreshes expired tickets, and preserves seek target", () => {
     const vpSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/components/VideoCanvasViewport.tsx"),
       "utf-8"
     );
     assert.match(vpSrc, /shouldApplyExternalSeek/);
     assert.match(vpSrc, /shouldIgnoreStaleTimeUpdate/);
+    assert.match(vpSrc, /shouldClearPendingSeek/);
+    assert.match(vpSrc, /clampSeekTarget/);
+    assert.match(vpSrc, /resolveProtectedStreamUrl/);
     assert.match(vpSrc, /onSeeked=/);
     assert.match(vpSrc, /rawUrl\.startsWith\("blob:"\)/);
+    assert.match(vpSrc, /queuedSeekTimeRef/);
+
+    const timelineSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/StudioTimeline.tsx"),
+      "utf-8"
+    );
+    assert.match(timelineSrc, /onPointerCancel=/);
+
+    const backendControllerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "..", "backend/src/main/java/com/autocut/controller/VideoController.java"),
+      "utf-8"
+    );
+    assert.match(backendControllerSrc, /MAX_OPEN_RANGE_CHUNK_BYTES/);
   });
 });

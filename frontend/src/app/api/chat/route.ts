@@ -3,6 +3,7 @@ import { resolveEnvKey } from "@/lib/groqEnv";
 import {
   buildChatSystemPrompt,
   parseChatActionsResponse,
+  shouldRequireConfirmation,
   type ChatVideoContext,
 } from "@/lib/chatActions";
 import {
@@ -38,6 +39,40 @@ function formatTokensSummary(metrics: GroqUsageMetrics): string {
   return parts.join(",");
 }
 
+const NO_TOOL_CALL_REMINDER =
+  "\n\n[LƯU Ý KHẨN CẤP]: Hệ thống KHÔNG có bất kỳ tool/function native nào. TUYỆT ĐỐI không gọi tool. Hãy trả lời trực tiếp bằng văn bản tiếng Việt thuần và nếu cần thao tác timeline thì viết JSON trong block markdown ```autocut-actions.";
+
+async function callGroqChat(
+  groqKey: string,
+  groqModel: string,
+  systemPrompt: string,
+  recentMessages: ChatMessage[],
+  temperature: number
+): Promise<Response> {
+  const isGptOss = groqModel.toLowerCase().includes("gpt-oss");
+  const requestPayload: Record<string, unknown> = {
+    model: groqModel,
+    messages: [
+      { role: "system", content: systemPrompt },
+      ...recentMessages.map((m) => ({ role: m.role, content: m.content })),
+    ],
+    temperature,
+    max_tokens: isGptOss ? 2048 : 1024,
+  };
+  if (isGptOss) {
+    requestPayload.reasoning_effort = "low";
+  }
+
+  return fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${groqKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(requestPayload),
+  });
+}
+
 export async function POST(req: NextRequest) {
   const reqId = Math.random().toString(16).slice(2, 8);
   const reqStartMs = Date.now();
@@ -53,7 +88,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const recentMessages = messages.slice(-12);
+    const rawRecent = messages.slice(-6);
+    const recentMessages = rawRecent.map((m, idx) => {
+      const isLast = idx === rawRecent.length - 1;
+      if (isLast || m.content.length <= 380) return m;
+      return { ...m, content: `${m.content.slice(0, 377)}...` };
+    });
     const latestUserQuery =
       [...recentMessages].reverse().find((m) => m.role === "user")?.content || "";
     const systemPrompt = buildChatSystemPrompt(videoContext, latestUserQuery);
@@ -87,8 +127,7 @@ export async function POST(req: NextRequest) {
 
     const candidateModels = [
       "openai/gpt-oss-20b",
-      "llama-3.3-70b-versatile",
-      "llama-3.1-8b-instant",
+      "openai/gpt-oss-120b",
     ];
     const failedAttempts: string[] = [];
 
@@ -98,44 +137,49 @@ export async function POST(req: NextRequest) {
       const attemptStartMs = Date.now();
 
       try {
-        const isGptOss = groqModel.toLowerCase().includes("gpt-oss");
-        const requestPayload: Record<string, unknown> = {
-          model: groqModel,
-          messages: [
-            { role: "system", content: systemPrompt },
-            ...recentMessages.map((m) => ({ role: m.role, content: m.content })),
-          ],
-          temperature: 0.4,
-          max_tokens: isGptOss ? 2048 : 1024,
-        };
-        if (isGptOss) {
-          requestPayload.reasoning_effort = "low";
-        }
-
-        const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${groqKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(requestPayload),
-        });
-
-        const attemptLatencyMs = Date.now() - attemptStartMs;
+        let resp = await callGroqChat(groqKey, groqModel, systemPrompt, recentMessages, 0.4);
+        let attemptLatencyMs = Date.now() - attemptStartMs;
 
         if (!resp.ok) {
-          const errorBody = await resp.text().catch(() => "");
-          const errCode = classifyChatError({ status: resp.status, errorBody });
-          failedAttempts.push(`${groqModel}:${errCode}(${resp.status})`);
-          writeChatLog(
-            "WARN",
-            `CHAT-${errCode} #${reqId}`,
-            `model=${groqModel} http=${resp.status} latency=${attemptLatencyMs}ms fallback_next=${hasNext} detail="${sanitizeLogText(
-              errorBody,
-              140
-            )}"`
-          );
-          continue;
+          let errorBody = await resp.text().catch(() => "");
+          let errCode = classifyChatError({ status: resp.status, errorBody });
+
+          if (errCode === "TOOL_USE_FAILED") {
+            writeChatLog(
+              "WARN",
+              `CHAT-TOOL_USE_FAILED #${reqId}`,
+              `model=${groqModel} http=${resp.status} latency=${attemptLatencyMs}ms retrying_plain_text=true detail="${sanitizeLogText(
+                errorBody,
+                140
+              )}"`
+            );
+            const retryStartMs = Date.now();
+            resp = await callGroqChat(
+              groqKey,
+              groqModel,
+              `${systemPrompt}${NO_TOOL_CALL_REMINDER}`,
+              recentMessages,
+              0.2
+            );
+            attemptLatencyMs = Date.now() - retryStartMs;
+            if (!resp.ok) {
+              errorBody = await resp.text().catch(() => "");
+              errCode = classifyChatError({ status: resp.status, errorBody });
+            }
+          }
+
+          if (!resp.ok) {
+            failedAttempts.push(`${groqModel}:${errCode}(${resp.status})`);
+            writeChatLog(
+              "WARN",
+              `CHAT-${errCode} #${reqId}`,
+              `model=${groqModel} http=${resp.status} latency=${attemptLatencyMs}ms fallback_next=${hasNext} detail="${sanitizeLogText(
+                errorBody,
+                140
+              )}"`
+            );
+            continue;
+          }
         }
 
         const data = await resp.json();
@@ -157,6 +201,11 @@ export async function POST(req: NextRequest) {
         const parsed = parseChatActionsResponse(reply, videoContext?.segments || [], {
           totalDuration: videoContext?.totalDuration,
         });
+        const requiresConfirmation = shouldRequireConfirmation(
+          parsed.actions,
+          latestUserQuery,
+          parsed.llmRequestedConfirm
+        );
         const isTruncated = metrics.truncated || parsed.hasUnclosedActionBlock;
 
         if (isTruncated) {
@@ -185,7 +234,7 @@ export async function POST(req: NextRequest) {
             metrics
           )} rem_req=${metrics.remainingRequests ?? "?"} rem_tok=${
             metrics.remainingTokens ?? "?"
-          } actions=${parsed.actions.length}(${actionTypes}) seek=${
+          } actions=${parsed.actions.length}(${actionTypes}) confirm=${requiresConfirmation} seek=${
             parsed.seekActions.length
           } rejected=${parsed.rejectedReasons.length}${rejectedSuffix}`
         );
@@ -193,6 +242,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           reply: parsed.cleanReply || reply,
           actions: parsed.actions,
+          requiresConfirmation,
           seekActions: parsed.seekActions,
           rejectedReasons: parsed.rejectedReasons,
           model: groqModel,

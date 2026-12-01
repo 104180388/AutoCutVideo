@@ -5,6 +5,7 @@ import { resolveProjectRootDir } from "./groqEnv.ts";
 export type ChatLogLevel = "INFO" | "WARN" | "ERROR";
 
 export type ChatErrorCode =
+  | "TOOL_USE_FAILED"
   | "RATE_LIMIT"
   | "API_KEY_ERROR"
   | "CONTEXT_LIMIT"
@@ -55,6 +56,13 @@ export function classifyChatError(params: {
 }): ChatErrorCode {
   const status = params.status;
   const bodyLower = (params.errorBody || "").toLowerCase();
+
+  if (
+    bodyLower.includes("tool_use_failed") ||
+    bodyLower.includes("tool choice is none")
+  ) {
+    return "TOOL_USE_FAILED";
+  }
 
   if (
     status === 429 ||

@@ -386,10 +386,18 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messages: currentHistory.map((m) => ({
-            role: m.sender === "user" ? "user" : "assistant",
-            content: m.text,
-          })),
+          messages: currentHistory.map((m) => {
+            let content = m.text;
+            if (m.sender === "bot" && m.proposalStatus === "applied" && m.proposalNote) {
+              content += `\n[Trạng thái hệ thống: Đã áp dụng lên timeline — ${m.proposalNote}]`;
+            } else if (m.sender === "bot" && m.proposalStatus === "cancelled") {
+              content += "\n[Trạng thái hệ thống: Người dùng đã hủy đề xuất này]";
+            }
+            return {
+              role: m.sender === "user" ? "user" : "assistant",
+              content,
+            };
+          }),
           videoContext: {
             videoTitle,
             lesson,
@@ -420,9 +428,35 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
       const data = await resp.json();
       const botReply = data.reply || "Xin lỗi, hiện tại mình chưa nhận được phản hồi từ mô hình AI.";
       const proposedActions: ChatTimelineAction[] = Array.isArray(data.actions) ? data.actions : [];
+      const requiresConfirmation = data.requiresConfirmation !== false;
       const seekActions: SeekAction[] = Array.isArray(data.seekActions) ? data.seekActions : [];
       const rejectedReasons: string[] = Array.isArray(data.rejectedReasons) ? data.rejectedReasons : [];
       const actionPreviews = proposedActions.map((act) => describeChatAction(act, segments));
+
+      let nextStatus: ProposalStatus | undefined =
+        proposedActions.length > 0 ? "pending" : undefined;
+      let nextNote: string | undefined;
+
+      // Lệnh rõ ràng, an toàn (requiresConfirmation === false) -> áp dụng ngay lập tức kèm nút Hoàn tác
+      if (proposedActions.length > 0 && !requiresConfirmation) {
+        const autoRes = applyChatActions(segments, proposedActions, {
+          totalDuration,
+          joinedVideos,
+          sentences,
+        });
+        if (autoRes.ok) {
+          onApplySegments?.(autoRes.segments, {
+            action: autoRes.primaryActionType,
+            focusSegmentId: autoRes.focusSegmentId,
+            summary: autoRes.summary,
+          });
+          nextStatus = "applied";
+          nextNote = autoRes.summary;
+        } else {
+          nextStatus = "failed";
+          nextNote = autoRes.reason;
+        }
+      }
 
       setMessages((prev) => {
         const updatedPrev =
@@ -432,7 +466,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
                   ? {
                       ...m,
                       proposalStatus: "superseded" as ProposalStatus,
-                      proposalNote: "Đã được thay thế bởi đề xuất mới bên dưới.",
+                      proposalNote: "Đã được thay thế bởi thao tác mới bên dưới.",
                     }
                   : m
               )
@@ -447,7 +481,8 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             provider: data.provider || ASSISTANT_LABEL,
             proposedActions: proposedActions.length > 0 ? proposedActions : undefined,
             actionPreviews: actionPreviews.length > 0 ? actionPreviews : undefined,
-            proposalStatus: proposedActions.length > 0 ? "pending" : undefined,
+            proposalStatus: nextStatus,
+            proposalNote: nextNote,
             seekActions: seekActions.length > 0 ? seekActions : undefined,
             rejectedReasons: rejectedReasons.length > 0 ? rejectedReasons : undefined,
           },
@@ -650,7 +685,9 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
                   <div className="mt-3 rounded-xl border border-indigo-200/90 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-950/30 p-3 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200 uppercase tracking-wide">
-                        Đề xuất chỉnh sửa timeline
+                        {msg.proposalStatus === "applied"
+                          ? "Thao tác trên timeline"
+                          : "Đề xuất chỉnh sửa timeline"}
                       </span>
                       <span
                         className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${

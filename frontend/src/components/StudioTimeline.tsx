@@ -677,11 +677,13 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           style={{ minWidth: `${Math.max(100, zoomLevel)}%` }}
-          className={`flex-1 flex flex-col relative select-none pr-6 ${
+          className={`flex-1 flex flex-col select-none pr-6 ${
             isScrubbing ? "cursor-ew-resize" : "cursor-pointer"
           }`}
         >
+          <div className="relative flex-1 flex flex-col">
           {/* Top Ruler Bar */}
           <div className="h-8 relative text-xs font-mono font-medium text-slate-500 dark:text-slate-400 flex items-center overflow-hidden border-b border-slate-200/80 dark:border-white/10">
             {rulerTicks.map((tick, i) => (
@@ -710,6 +712,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                 return (
                   <div
                     key={v.id || `joined_${vIdx}`}
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => onSeek(v.startOffset)}
                     style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
                     className={`absolute top-0.5 bottom-0.5 px-2 rounded-md text-[11px] font-bold flex items-center gap-1.5 border truncate shadow-2xs cursor-pointer hover:brightness-95 active:scale-[0.99] transition-all select-none ${
@@ -754,6 +757,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                 className="absolute top-1 bottom-1 px-0.5 z-0"
               >
                 <div
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSeek(gap.end);
@@ -932,6 +936,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
             <div className="w-4 h-4 bg-[#ef4444] rounded-full shadow-md -mt-0.5 ring-2 ring-white" />
             {/* Red vertical needle line */}
             <div className="w-[2px] bg-[#ef4444] flex-1" />
+          </div>
           </div>
         </div>
       </div>
