@@ -85,7 +85,11 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -113,6 +117,8 @@ public class VideoController {
     private final SegmentPersistenceService segmentPersistenceService;
     private final WaveformGenerator waveformGenerator;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ExecutorService exportExecutor = Executors.newFixedThreadPool(4);
+    private final Map<String, Map<String, Object>> exportJobs = new ConcurrentHashMap<>();
 
     public VideoController(CacheService cacheService, ConfigService configService, CloudflareR2Service r2Service, VideoRepository videoRepository) {
         this(cacheService, configService, r2Service, videoRepository, new VideoCutter(new VideoProps(), configService), new CutPointService(configService, new ObjectMapper()), new BatchVideoCutService(new VideoCutter(new VideoProps(), configService), r2Service, configService, new ObjectMapper()), new com.autocut.video.VideoConcat(new VideoProps()), null, new WaveformGenerator());
@@ -297,6 +303,9 @@ public class VideoController {
             response.put("transcript_file", transcriptFile);
             if (transcriptDTO != null) {
                 response.put("transcript", transcriptDTO);
+                // Thời lượng thật (ffprobe) để giao diện dựng thanh tua đúng độ dài,
+                // không phụ thuộc vào việc transcript đã có câu thật hay chưa.
+                response.put("duration", transcriptDTO.duration());
             }
             // Hướng 1: Video mới upload được khởi tạo ở mode raw (1 đoạn duy nhất), không sinh dummy segments
             response.put("message", "Tải video lên thành công! Hãy bấm 'Phân tích AI' để trích xuất nội dung và phân đoạn.");
@@ -400,21 +409,45 @@ public class VideoController {
                 }
             }
 
-            // 2. Nếu file transcript chưa tồn tại, tạo file khởi tạo ban đầu để sẵn sàng lưu trữ
+            // 2. Nếu file transcript chưa tồn tại, tạo file khởi tạo ban đầu để sẵn sàng lưu trữ.
+            // Thời lượng lấy từ ffprobe thật của tệp vừa upload — KHÔNG hard-code, và KHÔNG
+            // bịa câu thoại: danh sách câu để rỗng để phía giao diện biết đây chưa phải
+            // transcript thật (tránh hiển thị sai thời lượng video trên thanh tua).
             if (!Files.exists(transcriptPath)) {
+                double realDuration = probeUploadedDuration(localVideoFile);
                 TranscriptDTO initialDto = new TranscriptDTO(
                         originalFilename,
-                        60.0,
-                        List.of(new Sentence("S0001", 0.0, 60.0, "Nội dung bóc băng của video " + originalFilename + "."))
+                        realDuration,
+                        List.of()
                 );
                 objectMapper.writerWithDefaultPrettyPrinter().writeValue(transcriptPath.toFile(), initialDto);
-                log.info("Đã khởi tạo file transcript ban đầu cho video mới tại: {}", transcriptPath.toAbsolutePath());
+                log.info("Đã khởi tạo file transcript ban đầu (thời lượng thật {}s) cho video mới tại: {}",
+                        realDuration, transcriptPath.toAbsolutePath());
             }
         } catch (IOException ioEx) {
             log.error("Không thể tạo file transcript tại {}: {}", transcriptPath, ioEx.getMessage());
         }
 
         return "transcripts/" + fileName;
+    }
+
+    /**
+     * Đo thời lượng thật của video vừa upload bằng ffprobe.
+     * Trả 0.0 khi không đo được để phía gọi tự quyết định, không bịa số.
+     */
+    private double probeUploadedDuration(Path localVideoFile) {
+        try {
+            if (localVideoFile == null || !Files.exists(localVideoFile)) {
+                return 0.0;
+            }
+            double secs = videoCutter.probeDuration(localVideoFile.toFile());
+            if (secs > 0 && Double.isFinite(secs)) {
+                return secs;
+            }
+        } catch (Exception ex) {
+            log.warn("Không đo được thời lượng video vừa upload {}: {}", localVideoFile, ex.getMessage());
+        }
+        return 0.0;
     }
 
     /** Các thư mục gốc dùng chung trong output — không bao giờ bị dọn tự động. */
@@ -1541,8 +1574,21 @@ public class VideoController {
     /**
      * Tiếp nhận segments đã duyệt từ Frontend gửi sang để thực hiện cắt video vật lý bằng FFmpeg (B10).
      */
+    public ResponseEntity<?> renderSegments(Map<String, Object> payload) {
+        return renderSegments(payload, false);
+    }
+
     @PostMapping("/render")
-    public ResponseEntity<?> renderSegments(@RequestBody Map<String, Object> payload) {
+    public ResponseEntity<?> renderSegments(
+            @RequestBody Map<String, Object> payload,
+            @RequestParam(value = "async", defaultValue = "false") boolean async) {
+        if (async || isAsyncPayload(payload)) {
+            return submitAsyncExport(() -> executeRenderSegments(payload));
+        }
+        return executeRenderSegments(payload);
+    }
+
+    private ResponseEntity<?> executeRenderSegments(Map<String, Object> payload) {
         String lesson = (String) payload.getOrDefault("lesson", "Bai05_VongLap");
         String videoName = (String) payload.getOrDefault("video", "vibe_short.mp4");
         String defaultVideoHash = payload.get("videoHash") != null ? String.valueOf(payload.get("videoHash")).trim() : "";
@@ -2198,8 +2244,78 @@ public class VideoController {
      * Cắt và ghép các phân đoạn bất kỳ được người dùng tích chọn trên timeline
      * (liền kề hoặc cách quãng, trên 1 hoặc nhiều video nối tiếp) thành 1 tệp video MP4 duy nhất trong output/combined.
      */
+    public ResponseEntity<?> mergeSelectedClips(Map<String, Object> payload) {
+        return mergeSelectedClips(payload, false);
+    }
+
     @PostMapping("/merge-clips")
-    public ResponseEntity<?> mergeSelectedClips(@RequestBody(required = false) Map<String, Object> payload) {
+    public ResponseEntity<?> mergeSelectedClips(
+            @RequestBody(required = false) Map<String, Object> payload,
+            @RequestParam(value = "async", defaultValue = "false") boolean async) {
+        if (async || isAsyncPayload(payload)) {
+            return submitAsyncExport(() -> executeMergeSelectedClips(payload));
+        }
+        return executeMergeSelectedClips(payload);
+    }
+
+    private static boolean isAsyncPayload(Map<String, Object> payload) {
+        return payload != null && Boolean.parseBoolean(String.valueOf(payload.getOrDefault("async", "false")));
+    }
+
+    @GetMapping("/export-status/{jobId}")
+    public ResponseEntity<?> getExportJobStatus(@PathVariable String jobId) {
+        Map<String, Object> job = exportJobs.get(jobId);
+        if (job == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "ERROR",
+                    "error", "Không tìm thấy tiến trình export: " + jobId
+            ));
+        }
+        return ResponseEntity.ok(job);
+    }
+
+    private ResponseEntity<?> submitAsyncExport(Supplier<ResponseEntity<?>> task) {
+        String jobId = UUID.randomUUID().toString();
+        Map<String, Object> initial = new LinkedHashMap<>();
+        initial.put("jobId", jobId);
+        initial.put("status", "PROCESSING");
+        exportJobs.put(jobId, initial);
+
+        exportExecutor.submit(() -> {
+            try {
+                ResponseEntity<?> res = task.get();
+                Map<String, Object> done = new LinkedHashMap<>();
+                done.put("jobId", jobId);
+                Object body = res.getBody();
+                if (res.getStatusCode().is2xxSuccessful()) {
+                    done.put("status", "COMPLETED");
+                    done.put("result", body);
+                } else {
+                    done.put("status", "ERROR");
+                    String err = "Export thất bại (HTTP " + res.getStatusCode().value() + ")";
+                    if (body instanceof Map<?, ?> errMap && errMap.get("error") != null) {
+                        err = String.valueOf(errMap.get("error"));
+                    }
+                    done.put("error", err);
+                }
+                exportJobs.put(jobId, done);
+            } catch (Exception e) {
+                log.error("Lỗi tiến trình export bất đồng bộ {}: {}", jobId, e.getMessage(), e);
+                Map<String, Object> failed = new LinkedHashMap<>();
+                failed.put("jobId", jobId);
+                failed.put("status", "ERROR");
+                failed.put("error", e.getMessage() != null ? e.getMessage() : "Lỗi máy chủ khi export");
+                exportJobs.put(jobId, failed);
+            }
+        });
+
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of(
+                "status", "PROCESSING",
+                "jobId", jobId
+        ));
+    }
+
+    private ResponseEntity<?> executeMergeSelectedClips(Map<String, Object> payload) {
         if (payload == null) {
             return ResponseEntity.badRequest().body(Map.of(
                 "status", "ERROR",
