@@ -259,6 +259,10 @@ public class VideoController {
             Path localFile = uploadDir.resolve(hash + "_" + safeFilename);
             Files.copy(tempFile, localFile, StandardCopyOption.REPLACE_EXISTING);
 
+            // Đo thời lượng thật MỘT LẦN cho cả entity lẫn transcript bên dưới.
+            // Đo lại lần hai là chạy ffprobe hai lượt trên cùng một tệp, không mang lại gì.
+            double realDuration = probeUploadedDuration(localFile);
+
             String publicUrl;
             String r2Key = "sample_videos/" + hash.substring(0, Math.min(12, hash.length())) + "_" + safeFilename;
 
@@ -279,10 +283,15 @@ public class VideoController {
             videoEntity.setR2Key(r2Key);
             videoEntity.setCloudUrl(publicUrl);
             videoEntity.setStatus("UPLOADED");
+            // F10 FR-8b tính hạn mức theo phút xử lý từ cột này. Bỏ trống thì quota
+            // luôn ra 0 phút, và F46 phải COALESCE(duration,0) cho mọi video.
+            if (realDuration > 0) {
+                videoEntity.setDuration(realDuration);
+            }
             videoRepository.save(videoEntity);
 
             // BƯỚC: Khởi tạo file transcript ban đầu (Hướng 1: Tách rời upload khỏi quá trình bóc băng AI đồng bộ)
-            String transcriptFile = generateTranscriptForUploadedVideo(localFile, safeFilename, hash);
+            String transcriptFile = generateTranscriptForUploadedVideo(safeFilename, hash, realDuration);
             TranscriptDTO transcriptDTO = null;
 
             Path transPath = projectRoot.resolve(transcriptFile);
@@ -387,7 +396,8 @@ public class VideoController {
      * Hướng 1: Tách rời upload khỏi quá trình bóc băng AI đồng bộ để upload hoàn tất tức thì trong 1-3s.
      * Khi người dùng ấn nút "Phân tích AI", Whisper & Gemini sẽ bóc băng và phân đoạn ngữ nghĩa hoàn chỉnh.
      */
-    private String generateTranscriptForUploadedVideo(Path localVideoFile, String originalFilename, String hash) {
+    private String generateTranscriptForUploadedVideo(String originalFilename, String hash,
+                                                     double realDuration) {
         Path projectRoot = resolveProjectRoot();
         Path transcriptsDir = projectRoot.resolve("transcripts");
         String videoStem = sanitizeStem(originalFilename);
@@ -414,7 +424,6 @@ public class VideoController {
             // bịa câu thoại: danh sách câu để rỗng để phía giao diện biết đây chưa phải
             // transcript thật (tránh hiển thị sai thời lượng video trên thanh tua).
             if (!Files.exists(transcriptPath)) {
-                double realDuration = probeUploadedDuration(localVideoFile);
                 TranscriptDTO initialDto = new TranscriptDTO(
                         originalFilename,
                         realDuration,

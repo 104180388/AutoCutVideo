@@ -1474,7 +1474,7 @@ export default function Home() {
 
       for (let i = 0; i < clipsToAnalyze.length; i++) {
         const clip = clipsToAnalyze[i];
-        const clipDur = Math.max(1, clip.duration || 60);
+        const clipDur = Math.max(1, clip.duration || 0);
         let clipSentences: Sentence[] = [];
         let clipSegments: Segment[] = [];
 
