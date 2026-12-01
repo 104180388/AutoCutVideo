@@ -1,0 +1,58 @@
+{
+  "video" : "vibe_short.mp4",
+  "lesson" : "vibe_short.mp4",
+  "mode" : "analyzed",
+  "reviewed" : false,
+  "segments" : [ {
+    "id" : "seg_ai_01",
+    "section_no" : 1,
+    "section" : "01_gioi-thieu",
+    "topic_no" : 1,
+    "topic" : "Giới thiệu buổi 4: Tự động hóa và Tích hợp",
+    "slug" : "gioi-thieu-buoi-4-tu-dong-hoa-va-tich-hop",
+    "start_id" : "S0001",
+    "end_id" : "S0003",
+    "start" : 0.0,
+    "end" : 25.86,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 0.0,
+      "end" : 25.86,
+      "file" : "01_gioi-thieu-buoi-4-tu-dong-hoa-va-tich-hop.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_02",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet-thao-luan",
+    "topic_no" : 2,
+    "topic" : "Tổng quan về Integration và Automation",
+    "slug" : "tong-quan-ve-integration-va-automation",
+    "start_id" : "S0004",
+    "end_id" : "S0005",
+    "start" : 25.86,
+    "end" : 87.65,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 25.86,
+      "end" : 87.65,
+      "file" : "01_tong-quan-ve-integration-va-automation.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_03",
+    "section_no" : 2,
+    "section" : "02_ly-thuyet-thao-luan",
+    "topic_no" : 3,
+    "topic" : "Định hướng lựa chọn công cụ trong khóa học",
+    "slug" : "dinh-huong-lua-chon-cong-cu-trong-khoa-hoc",
+    "start_id" : "S0006",
+    "end_id" : "S0007",
+    "start" : 87.65,
+    "end" : 120.02,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 87.65,
+      "end" : 120.02,
+      "file" : "02_dinh-huong-lua-chon-cong-cu-trong-khoa-hoc.mp4"
+    } ]
+  } ]
+}

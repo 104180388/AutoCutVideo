@@ -17,6 +17,7 @@ import { formatTime } from "@/lib/utils";
 import { uploadVideoFile, fetchBackendVideos, BackendVideoItem, API_BASE } from "@/lib/api";
 import { getLibraryVideos } from "@/lib/videoLibrary";
 import { saveVideoBlob } from "@/lib/videoStorage";
+import { resolveUploadedDuration } from "@/lib/uploadDuration";
 import { TranscriptData, SegmentsData, VideoLibraryItem } from "@/types";
 
 export interface NewVideoData {
@@ -249,13 +250,16 @@ export const AddVideoModal: React.FC<AddVideoModalProps> = ({
     }
 
     // Tính thời lượng bằng giây (ưu tiên thời lượng đã tự nhận diện từ video thực tế, kể cả clip ngắn vài giây)
-    let finalDurationSeconds = 60;
+    // `detectedSecs` giữ đúng giá trị 0 khi CHƯA đo được, để phía dưới không lấy số 60 mặc định
+    // đè lên thời lượng thật do backend trả về (nguyên nhân thanh tua bị chặn ở 60 giây).
+    let detectedSecs = 0;
     if (detectedDuration && detectedDuration > 0) {
-      finalDurationSeconds = Number(detectedDuration.toFixed(1));
+      detectedSecs = Number(detectedDuration.toFixed(1));
     } else {
       const parsed = parseDuration(durationValue, durationUnit);
-      if (parsed > 0) finalDurationSeconds = parsed;
+      if (parsed > 0) detectedSecs = parsed;
     }
+    const finalDurationSeconds = detectedSecs > 0 ? detectedSecs : 60;
 
     const deliverVideo = (videoData: NewVideoData) => {
       if (isAppend && onAppendVideo) {
@@ -313,9 +317,14 @@ export const AddVideoModal: React.FC<AddVideoModalProps> = ({
         if (uploadRes.source === "api" && uploadRes.data?.cloud_url) {
           clearInterval(upTimer);
           setUploadPercent(100);
-          const cloudDur = (uploadRes.data.transcript?.duration && uploadRes.data.transcript.duration > 0)
-            ? uploadRes.data.transcript.duration
-            : finalDurationSeconds;
+          // Ưu tiên thời lượng đo thật: (1) đo tại máy bằng probeDuration,
+          // (2) backend trả `duration` từ ffprobe, (3) transcript thật, (4) 0 để
+          // VideoCanvasViewport tự cập nhật khi đọc được metadata. Không dùng 60 mặc định.
+          const cloudDur = resolveUploadedDuration(
+            detectedSecs,
+            uploadRes.data.duration,
+            uploadRes.data.transcript?.duration
+          );
           const hasRealTranscript = Boolean(
             uploadRes.data.transcript?.sentences &&
             uploadRes.data.transcript.sentences.length > 0
