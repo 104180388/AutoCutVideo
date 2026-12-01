@@ -5,6 +5,10 @@ import com.autocut.video.CutResult;
 import com.autocut.video.PathSlugifier;
 import com.autocut.video.VideoCutter;
 import com.autocut.video.VideoProps;
+import com.autocut.entity.TopicEntity;
+import com.autocut.entity.VideoPartEntity;
+import com.autocut.repository.TopicRepository;
+import com.autocut.repository.VideoPartRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import org.slf4j.Logger;
@@ -45,6 +49,10 @@ public class BatchVideoCutService {
     private final ObjectMapper objectMapper;
     private final ExecutorService executor;
 
+    /** Nullable: luồng batch cũ chạy được mà không cần DB (test đơn vị). */
+    private final TopicRepository topicRepository;
+    private final VideoPartRepository videoPartRepository;
+
     private final Map<String, JobState> jobStore = new ConcurrentHashMap<>();
 
     public BatchVideoCutService() {
@@ -54,17 +62,31 @@ public class BatchVideoCutService {
     @Autowired
     public BatchVideoCutService(VideoCutter videoCutter,
                                 @Autowired(required = false) CloudflareR2Service r2Service,
-                                ConfigService configService) {
-        this(videoCutter, r2Service, configService, new ObjectMapper());
+                                ConfigService configService,
+                                @Autowired(required = false) TopicRepository topicRepository,
+                                @Autowired(required = false) VideoPartRepository videoPartRepository) {
+        this(videoCutter, r2Service, configService, new ObjectMapper(),
+                topicRepository, videoPartRepository);
     }
 
     public BatchVideoCutService(VideoCutter videoCutter,
                                 CloudflareR2Service r2Service,
                                 ConfigService configService,
                                 ObjectMapper objectMapper) {
+        this(videoCutter, r2Service, configService, objectMapper, null, null);
+    }
+
+    public BatchVideoCutService(VideoCutter videoCutter,
+                                CloudflareR2Service r2Service,
+                                ConfigService configService,
+                                ObjectMapper objectMapper,
+                                TopicRepository topicRepository,
+                                VideoPartRepository videoPartRepository) {
         this.videoCutter = videoCutter != null ? videoCutter : new VideoCutter(new VideoProps());
         this.r2Service = r2Service;
         this.configService = configService;
+        this.topicRepository = topicRepository;
+        this.videoPartRepository = videoPartRepository;
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
         this.objectMapper.enable(SerializationFeature.INDENT_OUTPUT);
         this.executor = Executors.newFixedThreadPool(2);
@@ -350,6 +372,99 @@ public class BatchVideoCutService {
 
         report.put("clips", state.clips);
         return report;
+    }
+
+    /**
+     * Đường dẫn tệp đầu ra cho một clip — dùng chung cho cả luồng batch cũ và
+     * {@link com.autocut.job.CutJobHandler}, để hai luồng không đặt tên khác nhau.
+     */
+    public Path clipOutputPath(CutRequestDTO request, int partNo, Segment seg) {
+        String safeUser = sanitizeToSafeSlug(request.user());
+        String safeLesson = sanitizeToSafeSlug(request.lesson());
+        Path outputDir = resolveProjectRoot().resolve("output")
+                .resolve("users").resolve(safeUser).resolve(safeLesson).resolve("cuts");
+        String safeTopic = PathSlugifier.slugify(seg.topic());
+        if (safeTopic == null || safeTopic.isBlank()) {
+            safeTopic = "part_" + partNo;
+        }
+        String clipFileName = String.format("%02d_%s.mp4", partNo, safeTopic);
+        return outputDir.resolve(clipFileName);
+    }
+
+    /**
+     * Cắt MỘT clip và chờ xong. Khác {@link #submitCutJob} ở chỗ trả về kết quả
+     * thật để phía gọi biết kích thước tệp và thời gian chạy.
+     */
+    public CutResult cutOneClip(File sourceFile, Path outputPath, Segment seg, double totalDuration)
+            throws IOException, InterruptedException {
+        Files.createDirectories(outputPath.getParent());
+        return videoCutter.cut(sourceFile, outputPath.toFile(), seg.start(), seg.end(), totalDuration);
+    }
+
+    /**
+     * Upsert một dòng {@code video_parts} sau khi cắt xong clip (F09 AC-10).
+     *
+     * <p>Chỉ ghi khi biết {@code videoId} — job tạo trước khi F00 xong thì bỏ
+     * qua, vì {@code video_parts.topic_id} là NOT NULL và không suy ra được.
+     */
+    public void upsertVideoPart(Long videoId, int partNo, Segment seg, Path outputPath, long fileSize) {
+        if (videoId == null || topicRepository == null || videoPartRepository == null) {
+            return;
+        }
+        // video_parts khoá theo (topic_id, part_no), KHÔNG theo video_id — phải
+        // tra topic thật của video qua section_no/topic_no trong segment.
+        List<TopicEntity> topics = topicRepository.findBySectionVideoIdOrderByPositionAsc(videoId);
+        TopicEntity topic = topics.stream()
+                .filter(t -> t.getSection() != null
+                        && Objects.equals(t.getSection().getSectionNo(), seg.sectionNo())
+                        && Objects.equals(t.getTopicNo(), seg.topicNo()))
+                .findFirst()
+                .orElse(null);
+        if (topic == null) {
+            log.debug("[BatchVideoCutService] video={} chưa có topic section_no={} topic_no={} — bỏ qua video_parts",
+                    videoId, seg.sectionNo(), seg.topicNo());
+            return;
+        }
+
+        String safeUser = "u" + videoId;
+        String r2Key = outputPath.toAbsolutePath().toString().replace('\\', '/');
+        String cloudUrl = r2Key;
+
+        // Đẩy clip lên R2 nếu có; cắt xong rồi mới có key thật.
+        if (r2Service != null) {
+            try {
+                r2Key = "users/" + safeUser + "/cuts/" + outputPath.getFileName();
+                String uploaded = r2Service.uploadFile(outputPath, r2Key);
+                if (uploaded != null && !uploaded.isBlank()) {
+                    cloudUrl = uploaded;
+                }
+            } catch (Exception ex) {
+                // Không đẩy được R2 thì vẫn ghi bản ghi với đường dẫn cục bộ: AC-10
+                // đòi file_size > 0, còn r2_key thật là việc của F11 khi upload xong.
+                log.warn("[BatchVideoCutService] Không đẩy được clip {} lên R2: {}",
+                        outputPath.getFileName(), ex.getMessage());
+            }
+        }
+
+        VideoPartEntity part = videoPartRepository
+                .findByTopicIdOrderByPartNoAsc(topic.getId()).stream()
+                .filter(p -> Objects.equals(p.getPartNo(), partNo))
+                .findFirst()
+                .orElseGet(VideoPartEntity::new);
+
+        part.setTopic(topic);
+        part.setPartNo(partNo);
+        part.setStartTime(seg.start());
+        part.setEndTime(seg.end());
+        part.setR2Key(r2Key);
+        part.setCloudUrl(cloudUrl);
+        part.setFileSize(fileSize);
+        part.setStatus("COMPLETED");
+        part.setRenderedAt(Instant.now());
+        if (part.getCreatedAt() == null) {
+            part.setCreatedAt(Instant.now());
+        }
+        videoPartRepository.save(part);
     }
 
     /**

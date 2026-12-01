@@ -14,12 +14,13 @@ import java.util.UUID;
 public class JobContext {
 
     private final UUID jobId;
+    private final Long videoId;
     private final String workerId;
     private final int attempt;
     private final JobType type;
     private final String payload;
 
-    private final List<Process> processes = new ArrayList<>();
+    private final List<Process> processes = java.util.Collections.synchronizedList(new ArrayList<>());
     private volatile boolean cancelRequested;
     private volatile int lastPercent = -1;
     private volatile long lastWriteAt;
@@ -33,8 +34,10 @@ public class JobContext {
         void write(JobContext ctx, int percent, String message);
     }
 
-    public JobContext(UUID jobId, String workerId, int attempt, JobType type, String payload, ProgressSink sink) {
+    public JobContext(UUID jobId, Long videoId, String workerId, int attempt, JobType type,
+                      String payload, ProgressSink sink) {
         this.jobId = jobId;
+        this.videoId = videoId;
         this.workerId = workerId;
         this.attempt = attempt;
         this.type = type;
@@ -43,6 +46,9 @@ public class JobContext {
     }
 
     public UUID getJobId() { return jobId; }
+
+    /** Video mà job này thao tác; {@code null} với job không gắn video. */
+    public Long getVideoId() { return videoId; }
     public String getWorkerId() { return workerId; }
     public int getAttempt() { return attempt; }
     public JobType getType() { return type; }
@@ -72,6 +78,14 @@ public class JobContext {
 
     /** Đặt cờ khi người dùng bấm huỷ; handler kiểm tra giữa các bước. */
     public void markCancelRequested() {
+        this.cancelRequested = true;
+    }
+
+    /**
+     * Nhận cờ huỷ từ bên ngoài (worker đọc thấy {@code cancel_requested} trong
+     * DB, hoặc heartbeat trả 0 vì job đã bị thu hồi).
+     */
+    public void requestCancel() {
         this.cancelRequested = true;
     }
 

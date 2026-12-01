@@ -32,7 +32,7 @@ public class JobWorker {
     private static final Logger log = LoggerFactory.getLogger(JobWorker.class);
 
     /** Giữ tiến trình con để dừng khi người dùng huỷ. */
-    private final Map<UUID, JobContext> running = new HashMap<>();
+    private final Map<UUID, JobContext> running = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final JobQueue queue;
     private final JobRepository repository;
@@ -86,6 +86,35 @@ public class JobWorker {
         };
     }
 
+    /**
+     * Gia hạn heartbeat cho mọi job đang chạy.
+     *
+     * <p>Bắt buộc phải có: {@link JobReaper} coi job RUNNING có heartbeat cũ hơn
+     * {@code autocut.jobs.heartbeat-stale-seconds} (mặc định 120s) là mồ côi và
+     * thu hồi. Không có nhịp này thì mọi job dài hơn 2 phút đều bị cướp giữa
+     * chừng, dù worker hoàn toàn khoẻ.
+     *
+     * <p>Chu kỳ {@code fixedDelay} chứ không phải {@code fixedRate}: nếu DB chậm
+     * thì lần sau chạy cách lần trước một khoảng, không dồn hàng đợi.
+     */
+    @Scheduled(fixedDelayString = "${autocut.jobs.heartbeat-interval-ms:30000}")
+    public void renewHeartbeats() {
+        for (JobContext ctx : running.values()) {
+            try {
+                int updated = queue.heartbeat(ctx.getJobId(), workerId, ctx.getAttempt());
+                if (updated == 0) {
+                    // Job đã bị reaper thu hồi hoặc bị huỷ — dừng tiến trình con
+                    // để không đốt CPU cho kết quả sẽ bị vứt.
+                    log.warn("Job {} không còn thuộc worker này — dừng tiến trình con", ctx.getJobId());
+                    ctx.requestCancel();
+                    abort(ctx);
+                }
+            } catch (Exception ex) {
+                log.warn("Không gia hạn được heartbeat cho job {}: {}", ctx.getJobId(), ex.getMessage());
+            }
+        }
+    }
+
     /** Nhịp lấy job: 1 giây/lần theo FR-2 và yêu cầu độ trễ ≤ 3 giây. */
     @Scheduled(fixedDelay = 1000)
     public void poll() {
@@ -118,8 +147,8 @@ public class JobWorker {
     }
 
     private void submit(JobType type, JobEntity job) {
-        JobContext ctx = new JobContext(job.getId(), workerId, job.getAttempts(), type,
-                job.getPayload(), this::writeProgress);
+        JobContext ctx = new JobContext(job.getId(), job.getVideoId(), workerId, job.getAttempts(),
+                type, job.getPayload(), this::writeProgress);
         running.put(job.getId(), ctx);
         executors.get(type).submit(() -> run(ctx));
     }
@@ -128,7 +157,16 @@ public class JobWorker {
         int updated = queue.updateProgress(ctx.getJobId(), workerId, ctx.getAttempt(), percent, message);
         if (updated == 0) {
             log.warn("Job {} đã bị thu hồi hoặc huỷ — dừng handler", ctx.getJobId());
-            ctx.markCancelRequested();
+            ctx.requestCancel();
+            ctx.destroyProcesses();
+            return;
+        }
+        // JobService.cancel chỉ set cancel_requested = true mà KHÔNG đổi status,
+        // nên updateProgress vẫn trả 1 và worker không có tín hiệu nào khác.
+        // Phải đọc riêng cột này thì handler mới biết người dùng đã bấm huỷ.
+        if (queue.isCancelRequested(ctx.getJobId(), workerId, ctx.getAttempt())) {
+            log.info("Job {} nhận yêu cầu huỷ từ DB — dừng handler", ctx.getJobId());
+            ctx.requestCancel();
             ctx.destroyProcesses();
         }
     }
@@ -145,6 +183,21 @@ public class JobWorker {
                 throw new IllegalStateException("Không có handler cho loại " + ctx.getType());
             }
             String result = handler.handle(ctx);
+
+            // Handler dừng vì người dùng bấm huỷ: phải ghi CANCELLED và TRẢ LẠI
+            // hạn mức. Trước đây nhánh này rơi vào COMPLETED, tức là chốt chỗ
+            // hạn mức như một lần chạy thành công trong khi chẳng có gì xong.
+            if (ctx.isCancelRequested()) {
+                int written = queue.finishCancelled(id, workerId, ctx.getAttempt(), result,
+                        "Đã huỷ theo yêu cầu của người dùng");
+                if (written == 0) {
+                    log.warn("Job {} đã bị worker khác tiếp quản — bỏ kết quả huỷ", id);
+                } else {
+                    quotaService.release(id);
+                    log.info("Job {} đã huỷ", id);
+                }
+                return;
+            }
 
             int written = queue.finishJob(id, workerId, ctx.getAttempt(),
                     JobStatus.COMPLETED, result, null, null);
@@ -186,22 +239,26 @@ public class JobWorker {
             log.warn("Job {} hết {} lượt thử, đánh dấu FAILED ({})", id, attempts, code);
             if (written == 0) {
                 log.warn("Job {} đã bị tiếp quản, không ghi lỗi", id);
+            } else {
+                // Phải trả lại chỗ hạn mức, giống nhánh catch(Exception). Thiếu
+                // lời gọi này thì job hỏng hẳn vẫn ăn phút hạn mức của người dùng.
+                quotaService.release(id);
             }
             return;
         }
 
         // Backoff 30s * 2^(attempts-1): 30s, 60s, 120s...
         long delaySeconds = 30L * (1L << Math.max(0, attempts - 1));
-        JobEntity fresh = repository.findById(id).orElse(null);
-        if (fresh == null || fresh.getStatus().isTerminal()) {
+        Instant runAfter = Instant.now().plus(Duration.ofSeconds(delaySeconds));
+
+        // Phải ghi có điều kiện (fencing), không đọc-rồi-ghi: worker cũ có thể đã
+        // bị reaper thu hồi và job đã sang worker khác. Ghi mù sẽ kéo job của
+        // worker mới về QUEUED, xoá locked_by, làm hỏng cả hai lượt chạy.
+        int written = queue.requeueForRetry(id, workerId, attempts, runAfter, code, message);
+        if (written == 0) {
+            log.warn("Job {} đã bị tiếp quản — không đưa về hàng đợi hộ", id);
             return;
         }
-        fresh.setStatus(JobStatus.QUEUED);
-        fresh.setLockedBy(null);
-        fresh.setRunAfter(Instant.now().plus(Duration.ofSeconds(delaySeconds)));
-        fresh.setErrorCode(code);
-        fresh.setErrorMessage(message);
-        repository.save(fresh);
         log.info("Job {} lỗi tạm thời ({}), thử lại sau {}s", id, code, delaySeconds);
     }
 

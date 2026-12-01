@@ -213,6 +213,90 @@ public class JobQueue {
     }
 
     /**
+     * Đưa job về hàng đợi để thử lại sau backoff — có fencing.
+     *
+     * <p>Phải là lệnh UPDATE có điều kiện, không phải đọc-rồi-ghi: worker cũ có
+     * thể bị reaper thu hồi và job đã được giao cho worker khác, lúc đó
+     * {@code locked_by} và {@code attempts} đã đổi. Ghi mù sẽ kéo job của worker
+     * mới về QUEUED và xoá {@code locked_by}, làm hỏng cả hai lượt chạy.
+     *
+     * @return 1 nếu ghi được, 0 nếu job đã bị tiếp quản hoặc đã kết thúc
+     */
+    @Transactional
+    public int requeueForRetry(UUID id, String workerId, int attempt, Instant runAfter,
+                               String errorCode, String errorMessage) {
+        return em.createNativeQuery("""
+                        UPDATE jobs SET status = 'QUEUED',
+                               locked_by = NULL,
+                               locked_at = NULL,
+                               heartbeat_at = NULL,
+                               run_after = :runAfter,
+                               error_code = :errorCode,
+                               error_message = :errorMessage,
+                               updated_at = :now
+                        WHERE id = :id AND status = 'RUNNING'
+                          AND locked_by = :workerId AND attempts = :attempt
+                        """)
+                .setParameter("runAfter", runAfter)
+                .setParameter("errorCode", errorCode)
+                .setParameter("errorMessage", errorMessage)
+                .setParameter("now", Instant.now())
+                .setParameter("id", id)
+                .setParameter("workerId", workerId)
+                .setParameter("attempt", attempt)
+                .executeUpdate();
+    }
+
+    /**
+     * Ghi nhận yêu cầu huỷ vào kết quả job đang chạy, có fencing.
+     *
+     * <p>Dùng khi handler tự phát hiện {@code cancel_requested} và dừng giữa
+     * chừng. Không dùng {@link #finishJob} với {@code COMPLETED} — làm vậy sẽ
+     * chốt chỗ hạn mức như một lần chạy thành công, trong khi người dùng đã huỷ.
+     */
+    @Transactional
+    public int finishCancelled(UUID id, String workerId, int attempt, String result, String message) {
+        return em.createNativeQuery("""
+                        UPDATE jobs SET status = 'CANCELLED',
+                               result = :result,
+                               error_code = 'CANCELLED_BY_USER',
+                               error_message = :message,
+                               finished_at = :now,
+                               locked_by = NULL,
+                               updated_at = :now
+                        WHERE id = :id AND status = 'RUNNING'
+                          AND locked_by = :workerId AND attempts = :attempt
+                        """)
+                .setParameter("result", result)
+                .setParameter("message", message)
+                .setParameter("now", Instant.now())
+                .setParameter("id", id)
+                .setParameter("workerId", workerId)
+                .setParameter("attempt", attempt)
+                .executeUpdate();
+    }
+
+    /**
+     * Đọc cờ huỷ từ DB. Cần thiết vì {@code JobService.cancel} chỉ set
+     * {@code cancel_requested = true} mà không đổi {@code status} (job vẫn
+     * RUNNING), nên {@link #updateProgress} trả 1 và worker không có tín hiệu
+     * nào khác để biết người dùng đã bấm huỷ.
+     */
+    @Transactional(readOnly = true)
+    public boolean isCancelRequested(UUID id, String workerId, int attempt) {
+        Object v = em.createNativeQuery("""
+                        SELECT cancel_requested FROM jobs
+                        WHERE id = :id AND status = 'RUNNING'
+                          AND locked_by = :workerId AND attempts = :attempt
+                        """)
+                .setParameter("id", id)
+                .setParameter("workerId", workerId)
+                .setParameter("attempt", attempt)
+                .getResultList().stream().findFirst().orElse(null);
+        return v instanceof Boolean b ? b : Boolean.TRUE.equals(v);
+    }
+
+    /**
      * Đưa job mồ côi về hàng đợi. <b>Không</b> tăng {@code attempts} — lần lấy
      * kế tiếp mới tăng. Nếu đã chạm trần thì đánh FAILED / WORKER_LOST.
      */
