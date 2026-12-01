@@ -258,6 +258,19 @@ function toOptionalString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+const GENERIC_MERGED_TOPIC_PATTERN =
+  /^(ten gon|ten moi(?: ngan gon)?|tieu de moi|new topic|merged(?: segment)?|(?:gop )?(?:phan )?doan\s*#?\d+(?:\s*(?:va|&|-|den|toi)\s*#?\d+)*|#\d+(?:\s*(?:va|&|-)\s*#?\d+)*)$/i;
+
+function sanitizeMergedTopic(value: unknown): string | undefined {
+  const raw = toOptionalString(value)?.slice(0, 120);
+  if (!raw) return undefined;
+  const norm = normalizeForSearch(raw).replace(/\s+/g, " ").trim();
+  if (!norm || GENERIC_MERGED_TOPIC_PATTERN.test(norm)) {
+    return undefined;
+  }
+  return raw;
+}
+
 function toValidationSegment(seg: ChatSegmentContext, index: number): Segment {
   return {
     id: seg.id,
@@ -546,7 +559,7 @@ function normalizeRawAction(
         segmentIds: targetSegments.map((s) => s.id),
         fromIndex,
         toIndex,
-        newTopic: toOptionalString(raw.newTopic),
+        newTopic: sanitizeMergedTopic(raw.newTopic),
       };
       const check = validateChatAction(action, segments, options);
       return check.ok ? { kind: "action", action } : { kind: "rejected", reason: check.reason };
@@ -1230,11 +1243,29 @@ export function selectRelevantTranscript(
   }
 
   if (mentionedIndices.size > 0) {
-    for (const segIdx of Array.from(mentionedIndices)) {
+    const orderedMentioned = Array.from(mentionedIndices).sort((a, b) => a - b);
+    const perSegQuota = Math.max(1, Math.floor(maxSentences / orderedMentioned.length));
+    for (const segIdx of orderedMentioned) {
       const seg = segments[segIdx];
-      for (const sent of sentences) {
-        if (sent.end > seg.start && sent.start < seg.end) {
-          addSentence(sent);
+      const segSentences = sentences.filter((sent) => sent.end > seg.start && sent.start < seg.end);
+      if (segSentences.length <= perSegQuota) {
+        segSentences.forEach(addSentence);
+      } else {
+        const step = segSentences.length / perSegQuota;
+        for (let i = 0; i < perSegQuota; i++) {
+          const pickIdx = Math.min(segSentences.length - 1, Math.floor(i * step));
+          addSentence(segSentences[pickIdx]);
+        }
+      }
+    }
+    // Nếu còn slot dư sau vòng chia đều, bổ sung thêm câu thoại của các đoạn được nhắc
+    if (picked.size < maxSentences) {
+      for (const segIdx of orderedMentioned) {
+        const seg = segments[segIdx];
+        for (const sent of sentences) {
+          if (sent.end > seg.start && sent.start < seg.end) {
+            addSentence(sent);
+          }
         }
       }
     }
@@ -1293,13 +1324,14 @@ export function buildChatSystemPrompt(
 - Chọn trường "confirm" thông minh:
   + "confirm": false (áp dụng ngay kèm nút Hoàn tác): khi người dùng ra lệnh RÕ RÀNG, CỤ THỂ, AN TOÀN (vd: gộp #1 và #2, tách lại đoạn vừa gộp, chỉnh #5 bắt đầu lúc 5p52, cắt 2s cuối #4 sang đầu #5, đổi tên). Trả lời gọn 1-2 câu mô tả thay đổi, không cần hỏi xác nhận lại.
   + "confirm": true (đề xuất hướng giải quyết & hỏi xác nhận trước): khi XÓA phân đoạn (delete_segment), người dùng chỉ hỏi gợi ý/tư vấn, yêu cầu MƠ HỒ phải suy đoán mốc/biên (vd "lùi 1s đoạn 1" khi #1 đang ở 00:00), hoặc cần nhiều thao tác. Khi đó nêu ngắn gọn hướng giải quyết, Trước → Sau và hỏi xác nhận.
+- QUY TẮC ĐẶT TÊN KHI GỘP (merge_segments): BẮT BUỘC đặt "newTopic" là 1 tiêu đề tiếng Việt tự nhiên, ngắn gọn (4–10 từ), khái quát đúng nội dung chung của CẢ các phân đoạn được gộp (dựa trên tiêu đề gốc + transcript liên quan). KHÔNG ghép máy móc kiểu "Tên A & Tên B" hay đặt tên chung chung kiểu "Đoạn 1 và 2" (trừ khi người dùng chỉ định sẵn tên cụ thể).
 - QUY TẮC DỜI RANH GIỚI CHUNG: Chuyển thời gian giữa 2 đoạn liền kề (vd "phân đoạn 5 bắt đầu từ 5p52" -> 5*60+52 = 352.0s; hoặc "cắt 2s cuối #4 vào đầu #5") CHỈ xuất ĐÚNG 1 action adjust_boundary với "syncNeighbor": true (hệ thống tự cập nhật đoạn liền kề). KHÔNG xuất 2 adjust_boundary cho cùng 1 ranh giới và KHÔNG dùng split_segment + merge_segments để dời mốc.
 - Định dạng block (chỉ số 1-based #1..#N):
 \`\`\`autocut-actions
 [ ... ]
 \`\`\`
 Schema:
-- Gộp liền kề: {"type":"merge_segments","fromIndex":1,"toIndex":2,"newTopic":"Tên gọn","confirm":false}
+- Gộp liền kề: {"type":"merge_segments","fromIndex":1,"toIndex":2,"newTopic":"Giới thiệu và cài đặt môi trường","confirm":false}
 - Dời mốc start/end: {"type":"adjust_boundary","segmentIndex":5,"edge":"start","newTime":352.0,"syncNeighbor":true,"confirm":false} (hoặc "deltaSeconds":-2)
 - Tách đoạn: {"type":"split_segment","segmentIndex":1,"splitTime":50.0,"firstTopic":"Phần 1","secondTopic":"Phần 2","confirm":false}
 - Đổi tên: {"type":"rename_segment","segmentIndex":1,"newTopic":"Tên mới","confirm":false}

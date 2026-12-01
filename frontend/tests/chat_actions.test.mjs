@@ -103,6 +103,19 @@ describe("parseChatActionsResponse", () => {
     assert.deepEqual(parsed.actions[0].segmentIds, ["seg_2", "seg_3"]);
     assert.equal(parsed.actions[0].newTopic, "Cài đặt và chạy thử dự án");
     assert.equal(parsed.rejectedReasons.length, 0);
+
+    // Rejects lazy placeholder newTopic so merge does not overwrite with "Tên gọn" / "Đoạn 2 và 3"
+    const placeholderParsed = parseChatActionsResponse(
+      'Gộp\n```autocut-actions\n[{"type":"merge_segments","fromIndex":2,"toIndex":3,"newTopic":"Tên gọn"}]\n```',
+      segments
+    );
+    assert.equal(placeholderParsed.actions[0].newTopic, undefined);
+
+    const genericNumberParsed = parseChatActionsResponse(
+      'Gộp\n```autocut-actions\n[{"type":"merge_segments","fromIndex":2,"toIndex":3,"newTopic":"Phân đoạn 2 và 3"}]\n```',
+      segments
+    );
+    assert.equal(genericNumberParsed.actions[0].newTopic, undefined);
   });
 
   it("normalizes indices array fallback and separates read-only seek actions from mutating actions", () => {
@@ -485,6 +498,23 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     const summary = selectRelevantTranscript(manySentences, segments, "Tóm tắt toàn bộ video", undefined, 10);
     assert.equal(summary.length, 10);
     assert.ok(summary.some((s) => s.start >= 100), "Summary sampling should cover late sentences too");
+
+    // Merging 2 segments where #1 alone has >=8 sentences must balance transcript across BOTH #1 and #2
+    const denseSentences = Array.from({ length: 24 }, (_, i) => ({
+      id: `D${String(i + 1).padStart(4, "0")}`,
+      start: i * 3,
+      end: i * 3 + 2.5,
+      text: i < 10 ? `Nội dung mở đầu câu ${i + 1}` : `Nội dung cài đặt câu ${i + 1}`,
+    }));
+    const forMerge = selectRelevantTranscript(denseSentences, segments, "gộp đoạn 1 và đoạn 2", undefined, 8);
+    assert.ok(
+      forMerge.some((s) => s.start < 30),
+      "Balanced merge transcript must include sentences from segment #1"
+    );
+    assert.ok(
+      forMerge.some((s) => s.start >= 30 && s.start < 70),
+      "Balanced merge transcript must include sentences from segment #2"
+    );
   });
 
   it("buildChatSystemPrompt includes propose-before-confirm instructions, segments, and autocut-actions contract", () => {
@@ -509,6 +539,7 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     assert.match(prompt, /#2 \[30\.0s -> 70\.0s\]/);
     assert.match(prompt, /Playhead hiện tại: 45\.0s/);
     assert.match(prompt, /"confirm"/);
+    assert.match(prompt, /ĐẶT TÊN KHI GỘP/i);
   });
 
   it("buildChatSystemPrompt uses a compact transcript budget for direct timeline edit commands to stay under Groq TPM", () => {
