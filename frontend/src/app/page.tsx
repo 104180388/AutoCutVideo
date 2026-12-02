@@ -28,6 +28,7 @@ import {
   reconcileSelectedSegmentIds,
 } from "@/lib/mergeSelection";
 import { clearAllTimerRefs } from "@/lib/timerManager";
+import { syncSingleClipDuration } from "@/lib/playbackSync";
 
 import { StudioSidebar } from "@/components/StudioSidebar";
 import { StudioHeader } from "@/components/StudioHeader";
@@ -1136,23 +1137,7 @@ export default function Home() {
       };
     });
 
-    // Đồng bộ độ dài của clip đang mở với thời lượng thật.
-    // Thiếu bước này thì VideoCanvasViewport vẫn kẹp currentTime theo clip.duration cũ
-    // (ví dụ 60s mặc định) nên không tua được quá mốc đó.
-    setJoinedVideos((prev) => {
-      if (prev.length !== 1) return prev;
-      const clip = prev[0];
-      if (Math.abs(clip.duration - realSecs) < 0.1 && Math.abs(clip.endOffset - realSecs) < 0.1) {
-        return prev;
-      }
-      return [
-        {
-          ...clip,
-          duration: realSecs,
-          endOffset: Number((clip.startOffset + realSecs).toFixed(1)),
-        },
-      ];
-    });
+    setJoinedVideos((prev) => syncSingleClipDuration(prev, realSecs));
   }, []);
 
   const handleAddVideo = async (newVideo: NewVideoData) => {
@@ -1186,7 +1171,7 @@ export default function Home() {
           videoId: newVideo.videoId,
           title: lessonTitle,
           fileName: newVideo.name,
-          url: newVideo.url,
+          url: authorizedUrl,
           duration: totalSecs,
           startOffset: 0,
           endOffset: totalSecs,
@@ -1264,7 +1249,7 @@ export default function Home() {
         videoId: newVideo.videoId,
         title: lessonTitle,
         fileName: newVideo.name,
-        url: newVideo.url,
+        url: authorizedUrl,
         duration: totalSecs,
         startOffset: 0,
         endOffset: totalSecs,
@@ -1702,6 +1687,8 @@ export default function Home() {
         duration: calculatedTotal,
         sentences: allSentences,
       });
+
+      setJoinedVideos((prev) => syncSingleClipDuration(prev, calculatedTotal));
 
       if (normalizedSegs.length > 0) {
         setActiveSegmentId(normalizedSegs[0].id);
@@ -2191,15 +2178,22 @@ export default function Home() {
     [handleSelectLibraryCard]
   );
 
-  // Gộp 2 phân đoạn liền kề theo đề xuất của Trợ lý AI
-  const handleMergeSegments = (segIdx1: number, segIdx2: number) => {
-    if (segIdx1 < 0 || segIdx2 >= data.segments.length || segIdx1 >= segIdx2) {
-      return;
+  // Áp dụng thay đổi phân đoạn đã được người dùng xác nhận từ Trợ lý AI
+  const handleApplyChatSegments = (
+    newSegments: Segment[],
+    options?: {
+      action?: "delete" | "merge" | "update";
+      focusSegmentId?: string;
+      summary?: string;
     }
-    const s1 = data.segments[segIdx1];
-    const s2 = data.segments[segIdx2];
-    if (!s1 || !s2) return;
-    handleMergeSelectedClips([s1, s2]);
+  ) => {
+    handleUpdateSegments(newSegments, { action: options?.action });
+    if (options?.focusSegmentId) {
+      setActiveSegmentId(options.focusSegmentId);
+    }
+    if (options?.summary) {
+      showToast("success", `✓ ${options.summary}`);
+    }
   };
 
   if (!isSessionLoaded) {
@@ -2303,12 +2297,19 @@ export default function Home() {
             <AiAssistantChatPanel
               segments={data.segments}
               videoTitle={data.video}
+              lesson={data.lesson}
               activeSegmentId={activeSegmentId}
+              currentTime={currentTime}
+              totalDuration={totalDuration}
+              joinedVideos={joinedVideos}
               sentences={transcript?.sentences || []}
               isAnalyzing={isAnalyzing}
+              canUndo={undoStack.length > 0}
               onAnalyzeAI={handleStartAnalyzeAI}
               onReAnalyzeAI={handleReAnalyzeAI}
-              onMergeSegments={handleMergeSegments}
+              onApplySegments={handleApplyChatSegments}
+              onUndo={handleUndo}
+              onSeek={handleSeek}
               onOpenSegmentDetail={handleOpenSegmentDetail}
             />
           </div>

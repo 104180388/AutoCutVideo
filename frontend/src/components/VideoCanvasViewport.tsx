@@ -5,6 +5,14 @@ import { Segment, JoinedVideoClip } from "@/types";
 import { formatTime } from "@/lib/utils";
 import { resolvePlayableVideoUrl } from "@/lib/videoLibrary";
 import { getVideoBlob } from "@/lib/videoStorage";
+import { resolveProtectedStreamUrl } from "@/lib/api";
+import { extractSha256FromStreamUrl } from "@/lib/mergeSelection";
+import {
+  clampSeekTarget,
+  shouldApplyExternalSeek,
+  shouldClearPendingSeek,
+  shouldIgnoreStaleTimeUpdate,
+} from "@/lib/playbackSync";
 import {
   Maximize2,
   Play,
@@ -46,6 +54,7 @@ interface VideoCanvasViewportProps {
 export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
   currentTime,
   totalDuration,
+  videoTitle,
   externalVideoUrl,
   joinedVideos = [],
   segments = [],
@@ -88,6 +97,9 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
     if (!rawUrl) {
       return resolvePlayableVideoUrl(undefined, fileName);
     }
+    if (rawUrl.startsWith("blob:")) {
+      return rawUrl;
+    }
     return resolvePlayableVideoUrl(rawUrl, fileName);
   }, [rawUrl, activeClip]);
 
@@ -102,13 +114,53 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
 
   useEffect(() => {
     if (activeVideoUrl) {
+      if (seekThrottleTimerRef.current) {
+        clearTimeout(seekThrottleTimerRef.current);
+        seekThrottleTimerRef.current = null;
+      }
+      lastReportedTimelineTimeRef.current = null;
+      pendingSeekRef.current = null;
+      queuedSeekTimeRef.current = null;
+      ticketRefreshedForUrlRef.current = null;
       setVideoSrc(activeVideoUrl);
       setVideoLoadError(null);
     }
   }, [activeVideoUrl]);
 
+  useEffect(() => {
+    return () => {
+      if (seekThrottleTimerRef.current) {
+        clearTimeout(seekThrottleTimerRef.current);
+        seekThrottleTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleVideoError = async () => {
-    const fileName = activeClip?.fileName || "Bai08_Ep_kieu_du_lieu.mp4";
+    const fileName = activeClip?.fileName || activeClip?.title || videoTitle || "Bai08_Ep_kieu_du_lieu.mp4";
+    const resumeTarget =
+      queuedSeekTimeRef.current ?? pendingSeekRef.current?.target ?? localTargetTime;
+    pendingSeekRef.current = { target: resumeTarget, setAt: Date.now() };
+    queuedSeekTimeRef.current = null;
+
+    // 0. Nếu stream bảo vệ bằng ticket (/api/video/stream/<hash>?ticket=...) bị hết hạn sau 5 phút -> xin vé mới!
+    if (
+      videoSrc &&
+      videoSrc.includes("/api/video/stream/") &&
+      ticketRefreshedForUrlRef.current !== videoSrc
+    ) {
+      try {
+        const refreshedUrl = await resolveProtectedStreamUrl(videoSrc, true);
+        if (refreshedUrl && refreshedUrl !== videoSrc) {
+          ticketRefreshedForUrlRef.current = refreshedUrl;
+          setVideoSrc(refreshedUrl);
+          setVideoLoadError(null);
+          return;
+        }
+      } catch {
+        // Thử tiếp nguồn dự phòng bên dưới
+      }
+    }
 
     // 1. Kiểm tra trong IndexedDB xem có blob của file đã lưu không
     try {
@@ -126,8 +178,12 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
       // ignore
     }
 
-    // 2. Thử fallback API stream
-    const apiStreamUrl = `/api/stream?file=${encodeURIComponent(fileName)}`;
+    // 2. Thử fallback API stream kèm sha256 hash (nếu có) để khớp file trong uploads/
+    const streamHash =
+      extractSha256FromStreamUrl(rawUrl) || extractSha256FromStreamUrl(videoSrc);
+    const apiStreamUrl = streamHash
+      ? `/api/stream?file=${encodeURIComponent(fileName)}&hash=${encodeURIComponent(streamHash)}`
+      : `/api/stream?file=${encodeURIComponent(fileName)}`;
 
     if (videoSrc !== apiStreamUrl) {
       console.warn("Thử fallback video stream cho:", fileName);
@@ -154,6 +210,49 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
   onSeekRef.current = onSeek;
   const onSelectSegmentRef = useRef(onSelectSegment);
   onSelectSegmentRef.current = onSelectSegment;
+  const lastReportedTimelineTimeRef = useRef<number | null>(null);
+  const pendingSeekRef = useRef<{ target: number; setAt: number } | null>(null);
+  const queuedSeekTimeRef = useRef<number | null>(null);
+  const seekThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSeekAssignedAtRef = useRef<number>(0);
+  const ticketRefreshedForUrlRef = useRef<string | null>(null);
+
+  const applySeekToVideo = (video: HTMLVideoElement, target: number) => {
+    const clamped = clampSeekTarget(target, video.duration);
+    pendingSeekRef.current = { target: clamped, setAt: Date.now() };
+    lastReportedTimelineTimeRef.current = null;
+    lastSeekAssignedAtRef.current = Date.now();
+    video.currentTime = clamped;
+  };
+
+  const handleSeeked = () => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (queuedSeekTimeRef.current !== null && video.readyState >= 1) {
+      const nextTarget = queuedSeekTimeRef.current;
+      queuedSeekTimeRef.current = null;
+      if (seekThrottleTimerRef.current) {
+        clearTimeout(seekThrottleTimerRef.current);
+        seekThrottleTimerRef.current = null;
+      }
+      applySeekToVideo(video, nextTarget);
+      return;
+    }
+
+    const pending = pendingSeekRef.current;
+    if (
+      pending &&
+      shouldClearPendingSeek(
+        video.currentTime,
+        pending.target,
+        video.seeking,
+        Date.now() - pending.setAt
+      )
+    ) {
+      pendingSeekRef.current = null;
+    }
+  };
 
   const handleUserUnmute = () => {
     if (videoRef.current) {
@@ -175,7 +274,16 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
         }
       }
 
-      videoRef.current.currentTime = localTargetTime;
+      const rawInitialSeek =
+        queuedSeekTimeRef.current ?? pendingSeekRef.current?.target ?? localTargetTime;
+      queuedSeekTimeRef.current = null;
+      const initialSeek = clampSeekTarget(rawInitialSeek, realDuration);
+      if (initialSeek > 0) {
+        pendingSeekRef.current = { target: initialSeek, setAt: Date.now() };
+      } else {
+        pendingSeekRef.current = null;
+      }
+      videoRef.current.currentTime = initialSeek;
       videoRef.current.volume = isMuted ? 0 : volume / 100;
       videoRef.current.muted = isMuted;
 
@@ -240,13 +348,62 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
   }, [isPlaying]);
 
   useEffect(() => {
-    if (videoRef.current) {
-      const diff = Math.abs(videoRef.current.currentTime - localTargetTime);
-      if (diff > 0.3) {
-        videoRef.current.currentTime = localTargetTime;
+    const video = videoRef.current;
+    if (!video) return;
+
+    const clampedTarget = clampSeekTarget(localTargetTime, video.duration);
+    if (
+      !shouldApplyExternalSeek(
+        video.currentTime,
+        clampedTarget,
+        lastReportedTimelineTimeRef.current,
+        currentTime
+      )
+    ) {
+      // Tiêu thụ 1 nhịp echo tự báo từ onTimeUpdate để không chặn các lệnh tua sau này
+      if (
+        lastReportedTimelineTimeRef.current !== null &&
+        Math.abs(currentTime - lastReportedTimelineTimeRef.current) < 0.05
+      ) {
+        lastReportedTimelineTimeRef.current = null;
       }
+      return;
     }
-  }, [localTargetTime]);
+
+    pendingSeekRef.current = { target: clampedTarget, setAt: Date.now() };
+    lastReportedTimelineTimeRef.current = null;
+
+    if (video.readyState < 1) {
+      queuedSeekTimeRef.current = clampedTarget;
+      return;
+    }
+
+    const elapsedSinceLastSeek = Date.now() - lastSeekAssignedAtRef.current;
+    if (!video.seeking && elapsedSinceLastSeek >= 80) {
+      if (seekThrottleTimerRef.current) {
+        clearTimeout(seekThrottleTimerRef.current);
+        seekThrottleTimerRef.current = null;
+      }
+      queuedSeekTimeRef.current = null;
+      applySeekToVideo(video, clampedTarget);
+      return;
+    }
+
+    // Gộp các lệnh tua dồn dập khi kéo chuột (60fps) để không spam hủy kết nối HTTP 206
+    queuedSeekTimeRef.current = clampedTarget;
+    if (!seekThrottleTimerRef.current) {
+      const waitMs = Math.max(16, 80 - elapsedSinceLastSeek);
+      seekThrottleTimerRef.current = setTimeout(() => {
+        seekThrottleTimerRef.current = null;
+        const v = videoRef.current;
+        const queued = queuedSeekTimeRef.current;
+        if (v && v.readyState >= 1 && queued !== null) {
+          queuedSeekTimeRef.current = null;
+          applySeekToVideo(v, queued);
+        }
+      }, waitMs);
+    }
+  }, [localTargetTime, currentTime]);
 
   const handleTimeUpdate = () => {
     if (!videoRef.current || !isPlaying) return;
@@ -254,6 +411,14 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
     if (videoRef.current.seeking) return;
 
     const current = videoRef.current.currentTime;
+    const pending = pendingSeekRef.current;
+    if (
+      pending &&
+      shouldIgnoreStaleTimeUpdate(current, pending.target, Date.now() - pending.setAt)
+    ) {
+      return;
+    }
+    pendingSeekRef.current = null;
     if (activeClip && current > activeClip.duration + 1.0) return;
 
     const timelineTime = activeClip
@@ -271,7 +436,8 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
         const localTarget = activeClip
           ? Math.max(0, Math.min(activeClip.duration, firstSeg.start - activeClip.startOffset))
           : firstSeg.start;
-        videoRef.current.currentTime = localTarget;
+        applySeekToVideo(videoRef.current, localTarget);
+        lastReportedTimelineTimeRef.current = firstSeg.start;
         if (onSeek) onSeek(firstSeg.start);
         if (onSelectSegment) onSelectSegment(firstSeg.id);
         return;
@@ -281,6 +447,7 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
       if (timelineTime >= lastSeg.end) {
         videoRef.current.pause();
         if (onTogglePlay) onTogglePlay();
+        lastReportedTimelineTimeRef.current = lastSeg.end;
         if (onSeek) onSeek(lastSeg.end);
         return;
       }
@@ -298,7 +465,8 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
           const localTarget = activeClip
             ? Math.max(0, Math.min(activeClip.duration, nextSeg.start - activeClip.startOffset))
             : nextSeg.start;
-          videoRef.current.currentTime = localTarget;
+          applySeekToVideo(videoRef.current, localTarget);
+          lastReportedTimelineTimeRef.current = nextSeg.start;
           if (onSeek) onSeek(nextSeg.start);
           if (onSelectSegment) onSelectSegment(nextSeg.id);
           return;
@@ -306,7 +474,8 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
       }
     }
 
-    if (onSeek && Math.abs(timelineTime - currentTime) >= 0.4) {
+    if (onSeek && Math.abs(timelineTime - currentTime) >= 0.2) {
+      lastReportedTimelineTimeRef.current = timelineTime;
       onSeek(timelineTime);
     }
   };
@@ -519,6 +688,7 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
                   src={videoSrc}
                   onLoadedMetadata={handleLoadedMetadata}
                   onTimeUpdate={handleTimeUpdate}
+                  onSeeked={handleSeeked}
                   onEnded={handleEnded}
                   onClick={onTogglePlay}
                   onError={handleVideoError}
@@ -553,8 +723,13 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() => {
-                          const fileName = activeClip?.fileName || "Bai08_Ep_kieu_du_lieu.mp4";
-                          setVideoSrc(`/api/stream?file=${encodeURIComponent(fileName)}&t=${Date.now()}`);
+                          const fileName =
+                            activeClip?.fileName || activeClip?.title || videoTitle || "Bai08_Ep_kieu_du_lieu.mp4";
+                          const streamHash =
+                            extractSha256FromStreamUrl(rawUrl) || extractSha256FromStreamUrl(videoSrc);
+                          const hashPart = streamHash ? `&hash=${encodeURIComponent(streamHash)}` : "";
+                          pendingSeekRef.current = { target: localTargetTime, setAt: Date.now() };
+                          setVideoSrc(`/api/stream?file=${encodeURIComponent(fileName)}${hashPart}&t=${Date.now()}`);
                           setVideoLoadError(null);
                         }}
                         className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs border border-slate-600 transition flex items-center gap-1.5 cursor-pointer shadow-xs"
