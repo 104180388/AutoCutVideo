@@ -30,12 +30,14 @@ try:
     from .gemini_transcriber import GeminiTranscriber
     from .post_processor import post_process_transcript, sanitize_transcript_stem
     from .models import Sentence, TranscriptOutput
+    from .progress import emit_progress
     from .whisper_service import format_duration
 except (ImportError, ValueError):
     from config_loader import atomic_write_text, resolve_work_dir, summarize_error
     from gemini_transcriber import GeminiTranscriber
     from post_processor import post_process_transcript, sanitize_transcript_stem
     from models import Sentence, TranscriptOutput
+    from progress import emit_progress
     from whisper_service import format_duration
 
 
@@ -370,6 +372,11 @@ def _find_matching_transcript_or_video(
                     t_obj = TranscriptOutput.model_validate(data)
                     processed = post_process_transcript(t_obj)
                     processed.video = clean_vname
+                    emit_progress(
+                        70.0,
+                        "refine",
+                        f"Đã tìm thấy bản bóc băng sẵn ({len(processed.sentences)} câu) — chuyển sang phân đoạn chủ đề...",
+                    )
                     return processed
             except Exception:
                 pass
@@ -399,6 +406,11 @@ def _find_matching_transcript_or_video(
                     processed.video = clean_vname
                     save_to_dedicated_transcripts_folder(processed, clean_vname)
                     logger.info(f"[CLI] Dung transcript co san trong cache: {candidate_cache.name}")
+                    emit_progress(
+                        70.0,
+                        "refine",
+                        f"Đã nạp bản bóc băng từ cache ({len(processed.sentences)} câu) — chuyển sang phân đoạn chủ đề...",
+                    )
                     return processed
             except Exception:
                 pass
@@ -470,6 +482,7 @@ def _find_matching_transcript_or_video(
             try:
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 logger.info(f"[CLI] Dang stream audio truc tiep tu URL bang ffmpeg: {url}")
+                emit_progress(6.0, "prepare", "Đang tải & tách luồng âm thanh từ URL video...")
                 calc_bitrate = "48k" if duration > 1200 else "32k"
                 if 0 < duration <= 1200:
                     calc_bitrate = f"{max(24, min(64, int((20 * 1024 * 8) / duration)))}k"
@@ -708,6 +721,13 @@ def run_backend_analysis(
 ):
     """Thực thi trọn vẹn pipeline AI cho API /api/video/analyze của Spring Boot."""
     pipeline_t0 = time.perf_counter()
+    emit_progress(
+        3.0,
+        "prepare",
+        "Đang kiểm tra nguồn media và bộ nhớ đệm (cache)..."
+        if not force
+        else "Đang khởi chạy lại AI từ đầu (bỏ qua cache)...",
+    )
     session_exhausted_models: Set[str] = set()
     session_unavailable_models: Set[str] = set()
     try:
@@ -820,6 +840,7 @@ def run_backend_analysis(
     )
 
     # Tự động xuất file json phân đoạn vào thư mục segments/ ngay khi phân tích AI
+    emit_progress(95.0, "finalize", "Đang lưu tệp transcript & kết quả phân đoạn...")
     save_segments_to_segments_folder(segments_data, lesson or video_name)
 
     result_payload = {

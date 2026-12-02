@@ -75,9 +75,11 @@ import org.springframework.web.multipart.MultipartFile;
 
 
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -118,7 +120,29 @@ public class VideoController {
     private final WaveformGenerator waveformGenerator;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ExecutorService exportExecutor = Executors.newFixedThreadPool(4);
+    private static final String AI_PROGRESS_PREFIX = "@@PROGRESS@@ ";
+    private static final java.util.regex.Pattern VALID_ANALYSIS_ID =
+            java.util.regex.Pattern.compile("^[a-zA-Z0-9_-]{8,64}$");
+    private static final long ANALYZE_PROGRESS_TTL_MS = 30L * 60L * 1000L;
+    private static final int MAX_ANALYZE_PROGRESS_ENTRIES = 200;
+
+    private static final class AnalyzeProgressState {
+        final Long ownerUserId;
+        volatile String status = "running";
+        volatile double percent = 0.0;
+        volatile String stage = "prepare";
+        volatile String message = "Đang khởi tạo tiến trình phân tích AI...";
+        volatile Integer current;
+        volatile Integer total;
+        volatile long updatedAt = System.currentTimeMillis();
+
+        AnalyzeProgressState(Long ownerUserId) {
+            this.ownerUserId = ownerUserId;
+        }
+    }
+
     private final Map<String, Map<String, Object>> exportJobs = new ConcurrentHashMap<>();
+    private final Map<String, AnalyzeProgressState> analyzeProgressStore = new ConcurrentHashMap<>();
 
     public VideoController(CacheService cacheService, ConfigService configService, CloudflareR2Service r2Service, VideoRepository videoRepository) {
         this(cacheService, configService, r2Service, videoRepository, new VideoCutter(new VideoProps(), configService), new CutPointService(configService, new ObjectMapper()), new BatchVideoCutService(new VideoCutter(new VideoProps(), configService), r2Service, configService, new ObjectMapper()), new com.autocut.video.VideoConcat(new VideoProps()), null, new WaveformGenerator());
@@ -734,9 +758,158 @@ public class VideoController {
 
      */
 
+    private static boolean isValidAnalysisId(String analysisId) {
+        return analysisId != null && VALID_ANALYSIS_ID.matcher(analysisId).matches();
+    }
+
+    private static Long resolveCurrentUserId() {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof com.autocut.auth.AuthPrincipal principal) {
+            return principal.userId();
+        }
+        return null;
+    }
+
+    private static boolean isCurrentUserAdmin() {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof com.autocut.auth.AuthPrincipal principal) {
+            return "ADMIN".equalsIgnoreCase(principal.role());
+        }
+        return false;
+    }
+
+    void initAnalyzeProgress(String analysisId, Long ownerUserId) {
+        if (!isValidAnalysisId(analysisId)) return;
+        long now = System.currentTimeMillis();
+        if (analyzeProgressStore.size() >= MAX_ANALYZE_PROGRESS_ENTRIES) {
+            analyzeProgressStore.entrySet().removeIf(e -> now - e.getValue().updatedAt > ANALYZE_PROGRESS_TTL_MS);
+        }
+        AnalyzeProgressState state = new AnalyzeProgressState(ownerUserId);
+        state.percent = 1.0;
+        state.stage = "prepare";
+        state.message = "Đang khởi động AI Engine...";
+        state.updatedAt = now;
+        analyzeProgressStore.put(analysisId, state);
+    }
+
+    void updateAnalyzeProgress(
+            String analysisId,
+            double percent,
+            String stage,
+            String message,
+            Integer current,
+            Integer total,
+            String status
+    ) {
+        if (!isValidAnalysisId(analysisId)) return;
+        AnalyzeProgressState state = analyzeProgressStore.get(analysisId);
+        if (state == null) return;
+        synchronized (state) {
+            if (percent >= 0.0) {
+                double clamped = Math.max(0.0, Math.min(100.0, Math.round(percent * 10.0) / 10.0));
+                if (clamped < state.percent && !"failed".equals(status)) {
+                    return;
+                }
+                state.percent = clamped;
+            }
+            if (stage != null && !stage.isBlank()) {
+                state.stage = stage;
+            }
+            if (message != null && !message.isBlank()) {
+                state.message = message;
+            }
+            if (current != null) {
+                state.current = current;
+            } else if ("finalize".equals(stage) || "completed".equals(stage)) {
+                state.current = null;
+            }
+            if (total != null && total > 0) {
+                state.total = total;
+            } else if ("finalize".equals(stage) || "completed".equals(stage)) {
+                state.total = null;
+            }
+            if (status != null && !status.isBlank()) {
+                state.status = status;
+            }
+            state.updatedAt = System.currentTimeMillis();
+        }
+    }
+
+    void consumeAnalyzeProgressLine(String analysisId, String line) {
+        if (!isValidAnalysisId(analysisId) || line == null) return;
+        int idx = line.indexOf(AI_PROGRESS_PREFIX);
+        if (idx < 0) return;
+        String jsonPayload = line.substring(idx + AI_PROGRESS_PREFIX.length()).trim();
+        if (jsonPayload.isEmpty()) return;
+        try {
+            JsonNode node = objectMapper.readTree(jsonPayload);
+            double pct = node.has("percent") && node.get("percent").isNumber()
+                    ? node.get("percent").asDouble()
+                    : -1.0;
+            String stage = node.has("stage") && node.get("stage").isTextual()
+                    ? node.get("stage").asText()
+                    : null;
+            String message = node.has("message") && node.get("message").isTextual()
+                    ? node.get("message").asText()
+                    : null;
+            Integer current = node.has("current") && node.get("current").isInt()
+                    ? node.get("current").asInt()
+                    : null;
+            Integer total = node.has("total") && node.get("total").isInt()
+                    ? node.get("total").asInt()
+                    : null;
+            updateAnalyzeProgress(analysisId, pct, stage, message, current, total, "running");
+        } catch (Exception ex) {
+            log.debug("Bỏ qua dòng tiến độ AI không hợp lệ: {}", ex.getMessage());
+        }
+    }
+
+    @GetMapping("/analyze/progress/{analysisId}")
+    public ResponseEntity<?> getAnalyzeProgress(@PathVariable("analysisId") String analysisId) {
+        if (!isValidAnalysisId(analysisId)) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "NOT_FOUND",
+                    "message", "Không tìm thấy tiến trình phân tích AI."
+            ));
+        }
+        AnalyzeProgressState state = analyzeProgressStore.get(analysisId);
+        if (state == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "NOT_FOUND",
+                    "message", "Không tìm thấy tiến trình phân tích AI."
+            ));
+        }
+        Long currentUserId = resolveCurrentUserId();
+        if (state.ownerUserId != null && currentUserId != null
+                && !state.ownerUserId.equals(currentUserId) && !isCurrentUserAdmin()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "status", "NOT_FOUND",
+                    "message", "Không tìm thấy tiến trình phân tích AI."
+            ));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        synchronized (state) {
+            body.put("analysisId", analysisId);
+            body.put("status", state.status);
+            body.put("percent", state.percent);
+            body.put("stage", state.stage);
+            body.put("message", state.message);
+            if (state.current != null) body.put("current", state.current);
+            if (state.total != null) body.put("total", state.total);
+            body.put("updatedAt", state.updatedAt);
+        }
+        return ResponseEntity.ok(body);
+    }
+
     @PostMapping("/analyze")
 
     public ResponseEntity<?> analyzeVideo(@RequestBody Map<String, Object> request) {
+
+        String rawAnalysisId = request.get("analysisId") != null ? String.valueOf(request.get("analysisId")).trim() : "";
+        String analysisId = isValidAnalysisId(rawAnalysisId) ? rawAnalysisId : null;
+        if (analysisId != null) {
+            initAnalyzeProgress(analysisId, resolveCurrentUserId());
+        }
 
         String videoName = (String) request.getOrDefault("videoName", "video.mp4");
 
@@ -841,6 +1014,7 @@ public class VideoController {
             pb.environment().put("PYTHONPATH", ".");
 
             pb.environment().put("PYTHONIOENCODING", "utf-8");
+            pb.environment().put("PYTHONUNBUFFERED", "1");
 
             pb.redirectErrorStream(true);
 
@@ -848,13 +1022,27 @@ public class VideoController {
 
             Process process = pb.start();
 
-            // Đọc stdout bất đồng bộ để tránh tràn buffer pipe của hệ điều hành gây deadlock
+            // Đọc stdout theo từng dòng bất đồng bộ: vừa tránh deadlock pipe vừa cập nhật tiến độ @@PROGRESS@@ theo thời gian thực
+            final String trackedAnalysisId = analysisId;
             CompletableFuture<String> logFuture = CompletableFuture.supplyAsync(() -> {
-                try (InputStream is = process.getInputStream()) {
-                    return new String(is.readAllBytes(), StandardCharsets.UTF_8);
+                StringBuilder captured = new StringBuilder();
+                final int maxCapturedChars = 65536;
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (trackedAnalysisId != null && line.contains(AI_PROGRESS_PREFIX)) {
+                            consumeAnalyzeProgressLine(trackedAnalysisId, line);
+                            continue;
+                        }
+                        if (captured.length() < maxCapturedChars) {
+                            captured.append(line).append('\n');
+                        }
+                    }
                 } catch (Exception e) {
-                    return "";
+                    log.debug("Lỗi đọc stdout tiến trình Python AI: {}", e.getMessage());
                 }
+                return captured.toString();
             });
 
             boolean finished = process.waitFor(10, TimeUnit.MINUTES);
@@ -891,6 +1079,15 @@ public class VideoController {
                 saveSegmentsToSegmentsFolder(segmentsDTO, lessonName, videoName);
 
                 // B3 & B6 (Thẻ 3.2): Tính điểm cắt âm học cut_points.json và căn chỉnh ranh giới Boundary Snapping
+                updateAnalyzeProgress(
+                        analysisId,
+                        97.0,
+                        "finalize",
+                        "Đang tính điểm cắt âm học (cut_points) & căn chỉnh ranh giới...",
+                        null,
+                        null,
+                        "running"
+                );
                 CutPointsDTO cutPointsDTO = null;
                 if (transcriptDTO != null && transcriptDTO.sentences() != null && !transcriptDTO.sentences().isEmpty()) {
                     try {
@@ -931,6 +1128,15 @@ public class VideoController {
                 respMap.put("message", "Đã phân tích AI và xuất duy nhất 1 file json segment vào folder segments!");
 
                 saveSegmentsToSegmentsFolder(segmentsDTO, lessonName, videoName);
+                updateAnalyzeProgress(
+                        analysisId,
+                        100.0,
+                        "completed",
+                        "Hoàn tất phân tích AI 100%!",
+                        null,
+                        null,
+                        "completed"
+                );
                 return ResponseEntity.ok(respMap);
 
             } else {
@@ -1107,6 +1313,15 @@ public class VideoController {
 
                         saveSegmentsToSegmentsFolder(segsDto, lessonName, videoName);
                         saveTranscriptToTranscripts(normalizedDto, videoName);
+                        updateAnalyzeProgress(
+                                analysisId,
+                                100.0,
+                                "completed",
+                                "Hoàn tất phân tích từ bản bóc băng có sẵn!",
+                                null,
+                                null,
+                                "completed"
+                        );
 
                         return ResponseEntity.ok(Map.of(
                                 "status", "SUCCESS",
@@ -1130,6 +1345,15 @@ public class VideoController {
         // SUCCESS — giao diện sẽ hiện "thành công" mà màn hình không đổi gì.
         if (pythonFailure != null) {
             log.error("AI pipeline thất bại và không có transcript dự phòng: {}", pythonFailure);
+            updateAnalyzeProgress(
+                    analysisId,
+                    -1.0,
+                    "failed",
+                    "Module AI gặp lỗi trong quá trình phân tích.",
+                    null,
+                    null,
+                    "failed"
+            );
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of(
                     "status", "ERROR",
                     "mode", "analyzed",

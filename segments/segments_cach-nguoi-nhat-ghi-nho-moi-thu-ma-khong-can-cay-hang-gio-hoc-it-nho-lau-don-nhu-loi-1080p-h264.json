@@ -8,8 +8,8 @@
     "section_no" : 1,
     "section" : "01_gioi-thieu",
     "topic_no" : 1,
-    "topic" : "Giới thiệu về vấn đề ghi nhớ và phương pháp học của người Nhật",
-    "slug" : "gioi-thieu-van-de-ghi-nho",
+    "topic" : "Tại sao học nhiều nhưng vẫn quên và góc nhìn về cách học của người Nhật",
+    "slug" : "tai-sao-hoc-nhieu-nhung-van-quen",
     "start_id" : "S0001",
     "end_id" : "S0020",
     "start" : 0.0,
@@ -18,7 +18,7 @@
       "part" : 1,
       "start" : 0.0,
       "end" : 85.24,
-      "file" : "01_gioi-thieu-van-de-ghi-nho.mp4"
+      "file" : "01_tai-sao-hoc-nhieu-nhung-van-quen.mp4"
     } ]
   }, {
     "id" : "seg_ai_02",
@@ -28,13 +28,13 @@
     "topic" : "Phương pháp Active Recall - Luyện trí nhớ như Samurai",
     "slug" : "phuong-phap-active-recall",
     "start_id" : "S0021",
-    "end_id" : "S0037",
+    "end_id" : "S0038",
     "start" : 85.24,
-    "end" : 160.6,
+    "end" : 161.24,
     "parts" : [ {
       "part" : 1,
       "start" : 85.24,
-      "end" : 160.6,
+      "end" : 161.24,
       "file" : "01_phuong-phap-active-recall.mp4"
     } ]
   }, {
@@ -44,14 +44,14 @@
     "topic_no" : 3,
     "topic" : "Phương pháp Kumon - Học theo từng bước nhỏ",
     "slug" : "phuong-phap-kumon",
-    "start_id" : "S0038",
-    "end_id" : "S0052",
-    "start" : 160.6,
-    "end" : 252.0,
+    "start_id" : "S0039",
+    "end_id" : "S0059",
+    "start" : 161.24,
+    "end" : 251.36,
     "parts" : [ {
       "part" : 1,
-      "start" : 160.6,
-      "end" : 252.0,
+      "start" : 161.24,
+      "end" : 251.36,
       "file" : "02_phuong-phap-kumon.mp4"
     } ]
   }, {
@@ -59,15 +59,15 @@
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 4,
-    "topic" : "Phương pháp Spaced Repetition - Ôn tập đúng thời điểm",
+    "topic" : "Phương pháp Spaced Repetition - Lặp lại ngắt quãng",
     "slug" : "phuong-phap-spaced-repetition",
-    "start_id" : "S0053",
-    "end_id" : "S0076",
-    "start" : 252.0,
+    "start_id" : "S0060",
+    "end_id" : "S0083",
+    "start" : 251.36,
     "end" : 351.21,
     "parts" : [ {
       "part" : 1,
-      "start" : 252.0,
+      "start" : 251.36,
       "end" : 351.21,
       "file" : "03_phuong-phap-spaced-repetition.mp4"
     } ]
@@ -78,14 +78,14 @@
     "topic_no" : 5,
     "topic" : "Phương pháp Kaizen - Cải thiện nhỏ bé mỗi ngày",
     "slug" : "phuong-phap-kaizen",
-    "start_id" : "S0077",
-    "end_id" : "S0083",
+    "start_id" : "S0084",
+    "end_id" : "S0094",
     "start" : 351.21,
-    "end" : 442.55,
+    "end" : 441.2,
     "parts" : [ {
       "part" : 1,
       "start" : 351.21,
-      "end" : 442.55,
+      "end" : 441.2,
       "file" : "04_phuong-phap-kaizen.mp4"
     } ]
   }, {
@@ -93,15 +93,15 @@
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 6,
-    "topic" : "Phương pháp Zanshin - Tập trung tối đa vào hiện tại",
+    "topic" : "Phương pháp Zanshin - Sự tập trung tuyệt đối",
     "slug" : "phuong-phap-zanshin",
-    "start_id" : "S0084",
-    "end_id" : "S0107",
-    "start" : 442.55,
+    "start_id" : "S0095",
+    "end_id" : "S0116",
+    "start" : 441.2,
     "end" : 570.25,
     "parts" : [ {
       "part" : 1,
-      "start" : 442.55,
+      "start" : 441.2,
       "end" : 570.25,
       "file" : "05_phuong-phap-zanshin.mp4"
     } ]
@@ -110,10 +110,10 @@
     "section_no" : 3,
     "section" : "03_tong-ket",
     "topic_no" : 7,
-    "topic" : "Tổng kết các phương pháp và lời kêu gọi hành động",
+    "topic" : "Tổng kết 5 phương pháp và lời kêu gọi hành động",
     "slug" : "tong-ket-va-hanh-dong",
-    "start_id" : "S0108",
-    "end_id" : "S0116",
+    "start_id" : "S0117",
+    "end_id" : "S0125",
     "start" : 570.25,
     "end" : 602.42,
     "parts" : [ {

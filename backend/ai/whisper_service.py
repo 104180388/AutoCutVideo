@@ -33,6 +33,7 @@ except Exception:
     pass
 
 from .models import Sentence, TranscriptOutput
+from .progress import emit_progress
 from .prompt_builder import build_initial_prompt
 from .config_loader import atomic_write_text, default_ai_config
 from .post_processor import post_process_transcript, merge_fragmented_segments, sanitize_transcript_stem
@@ -194,6 +195,7 @@ class WhisperTranscriber:
         """Duyệt từng segment từ generator của Whisper, trích dict gọn nhẹ và hiển thị tiến trình."""
         raw_segments = []
         start_wall = time.perf_counter()
+        last_emit_pct = -5.0
 
         for seg in segments_gen:
             processed_audio_sec = float(getattr(seg, "end", 0.0) or 0.0)
@@ -206,6 +208,14 @@ class WhisperTranscriber:
 
             if total_duration and total_duration > 0:
                 percent = min(100.0, (processed_audio_sec / total_duration) * 100.0)
+                if percent - last_emit_pct >= 3.0 or percent >= 99.5:
+                    last_emit_pct = percent
+                    mapped_pct = 12.0 + (percent / 100.0) * 30.0
+                    emit_progress(
+                        mapped_pct,
+                        "transcribe",
+                        f"Đang bóc băng Whisper cục bộ ({format_duration(processed_audio_sec)}/{format_duration(total_duration)})...",
+                    )
                 speed_x = processed_audio_sec / elapsed
                 remaining_audio = max(0.0, total_duration - processed_audio_sec)
                 eta_sec = (remaining_audio / speed_x) if speed_x > 0.01 else 0.0

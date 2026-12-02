@@ -4,293 +4,174 @@
   "mode" : "analyzed",
   "reviewed" : false,
   "segments" : [ {
-    "id" : "seg_ai_01",
+    "id" : "seg_ai_1",
     "section_no" : 1,
-    "section" : "01_gioi-thieu",
+    "section" : "01_Doan_1",
     "topic_no" : 1,
-    "topic" : "Tổng quan và mục lục bài giảng",
-    "slug" : "tong-quan-va-muc-luc-bai-giang",
+    "topic" : "JavaScript là ngôn ngữ lập trình lu...",
+    "slug" : "doan-1",
     "start_id" : "S0001",
-    "end_id" : "S0020",
+    "end_id" : "S0129",
     "start" : 0.0,
-    "end" : 111.0,
+    "end" : 420.0,
     "parts" : [ {
       "part" : 1,
       "start" : 0.0,
-      "end" : 111.0,
-      "file" : "01_tong-quan-va-muc-luc-bai-giang.mp4"
+      "end" : 420.0,
+      "file" : "01_doan-1.mp4"
     } ]
   }, {
-    "id" : "seg_ai_02",
+    "id" : "seg_ai_2",
     "section_no" : 2,
-    "section" : "02_moi-truong-kien-thuc-co-ban",
+    "section" : "02_Doan_2",
     "topic_no" : 2,
-    "topic" : "Thiết lập môi trường và câu lệnh đầu tiên",
-    "slug" : "thiet-lap-moi-truong-va-lenh-dau-tien",
-    "start_id" : "S0021",
-    "end_id" : "S0070",
-    "start" : 111.0,
-    "end" : 278.04,
+    "topic" : "Đấy thì lúc đó chúng ta sẽ sử dụng ...",
+    "slug" : "doan-2",
+    "start_id" : "S0130",
+    "end_id" : "S0258",
+    "start" : 420.0,
+    "end" : 755.6,
     "parts" : [ {
       "part" : 1,
-      "start" : 111.0,
-      "end" : 278.04,
-      "file" : "01_thiet-lap-moi-truong-va-lenh-dau-tien.mp4"
+      "start" : 420.0,
+      "end" : 755.6,
+      "file" : "02_doan-2.mp4"
     } ]
   }, {
-    "id" : "seg_ai_03",
-    "section_no" : 2,
-    "section" : "02_moi-truong-kien-thuc-co-ban",
+    "id" : "seg_ai_3",
+    "section_no" : 3,
+    "section" : "03_Doan_3",
     "topic_no" : 3,
-    "topic" : "Khai báo biến và kiểu dữ liệu",
-    "slug" : "khai-bao-bien-va-kieu-du-lieu",
-    "start_id" : "S0071",
-    "end_id" : "S0133",
-    "start" : 278.04,
-    "end" : 454.62,
+    "topic" : "Và cái toán tử nhỏ hơn này người ta...",
+    "slug" : "doan-3",
+    "start_id" : "S0259",
+    "end_id" : "S0387",
+    "start" : 755.6,
+    "end" : 1039.7,
     "parts" : [ {
       "part" : 1,
-      "start" : 278.04,
-      "end" : 454.62,
-      "file" : "02_khai-bao-bien-va-kieu-du-lieu.mp4"
+      "start" : 755.6,
+      "end" : 1039.7,
+      "file" : "03_doan-3.mp4"
     } ]
   }, {
-    "id" : "seg_ai_04",
-    "section_no" : 2,
-    "section" : "02_moi-truong-kien-thuc-co-ban",
+    "id" : "seg_ai_4",
+    "section_no" : 4,
+    "section" : "04_Doan_4",
     "topic_no" : 4,
-    "topic" : "Nhập xuất dữ liệu và lệnh gán",
-    "slug" : "nhap-xuat-du-lieu-va-lenh-gan",
-    "start_id" : "S0134",
-    "end_id" : "S0210",
-    "start" : 454.62,
-    "end" : 641.86,
+    "topic" : "Đừng để một phút yếu lòng mà đánh m...",
+    "slug" : "doan-4",
+    "start_id" : "S0388",
+    "end_id" : "S0516",
+    "start" : 1039.7,
+    "end" : 1344.3,
     "parts" : [ {
       "part" : 1,
-      "start" : 454.62,
-      "end" : 641.86,
-      "file" : "03_nhap-xuat-du-lieu-va-lenh-gan.mp4"
+      "start" : 1039.7,
+      "end" : 1344.3,
+      "file" : "04_doan-4.mp4"
     } ]
   }, {
-    "id" : "seg_ai_05",
-    "section_no" : 2,
-    "section" : "02_moi-truong-kien-thuc-co-ban",
+    "id" : "seg_ai_5",
+    "section_no" : 5,
+    "section" : "05_Doan_5",
     "topic_no" : 5,
-    "topic" : "Các phép toán và toán tử",
-    "slug" : "cac-phep-toan-va-toan-tu",
-    "start_id" : "S0211",
-    "end_id" : "S0283",
-    "start" : 641.86,
-    "end" : 815.31,
+    "topic" : "Thì các thành phần dữ liệu của nó c...",
+    "slug" : "doan-5",
+    "start_id" : "S0517",
+    "end_id" : "S0645",
+    "start" : 1344.3,
+    "end" : 1637.1,
     "parts" : [ {
       "part" : 1,
-      "start" : 641.86,
-      "end" : 815.31,
-      "file" : "04_cac-phep-toan-va-toan-tu.mp4"
+      "start" : 1344.3,
+      "end" : 1637.1,
+      "file" : "05_doan-5.mp4"
     } ]
   }, {
-    "id" : "seg_ai_06",
-    "section_no" : 3,
-    "section" : "03_cau-truc-dieu-khien",
+    "id" : "seg_ai_6",
+    "section_no" : 6,
+    "section" : "06_Doan_6",
     "topic_no" : 6,
-    "topic" : "Cấu trúc rẽ nhánh If-Else",
-    "slug" : "cau-truc-re-nhanh-if-else",
-    "start_id" : "S0284",
-    "end_id" : "S0410",
-    "start" : 815.31,
-    "end" : 1093.57,
+    "topic" : "Đó ạ để mở ra cái phần console.",
+    "slug" : "doan-6",
+    "start_id" : "S0646",
+    "end_id" : "S0774",
+    "start" : 1637.1,
+    "end" : 2028.3,
     "parts" : [ {
       "part" : 1,
-      "start" : 815.31,
-      "end" : 1093.57,
-      "file" : "01_cau-truc-re-nhanh-if-else.mp4"
+      "start" : 1637.1,
+      "end" : 2028.3,
+      "file" : "06_doan-6.mp4"
     } ]
   }, {
-    "id" : "seg_ai_07",
-    "section_no" : 3,
-    "section" : "03_cau-truc-dieu-khien",
+    "id" : "seg_ai_7",
+    "section_no" : 7,
+    "section" : "07_Doan_7",
     "topic_no" : 7,
-    "topic" : "Vòng lặp For và ứng dụng",
-    "slug" : "vong-lap-for-va-ung-dung",
-    "start_id" : "S0411",
-    "end_id" : "S0510",
-    "start" : 1093.57,
-    "end" : 1325.11,
+    "topic" : "Thì anh em có thể sử dụng array.",
+    "slug" : "doan-7",
+    "start_id" : "S0775",
+    "end_id" : "S0903",
+    "start" : 2028.3,
+    "end" : 2354.0,
     "parts" : [ {
       "part" : 1,
-      "start" : 1093.57,
-      "end" : 1325.11,
-      "file" : "02_vong-lap-for-va-ung-dung.mp4"
+      "start" : 2028.3,
+      "end" : 2354.0,
+      "file" : "07_doan-7.mp4"
     } ]
   }, {
-    "id" : "seg_ai_08",
-    "section_no" : 4,
-    "section" : "04_kieu-du-lieu-nang-cao-ham",
+    "id" : "seg_ai_8",
+    "section_no" : 8,
+    "section" : "08_Doan_8",
     "topic_no" : 8,
-    "topic" : "Khái niệm và cách dùng Object",
-    "slug" : "khai-niem-va-cach-dung-object",
-    "start_id" : "S0511",
-    "end_id" : "S0597",
-    "start" : 1325.11,
-    "end" : 1502.72,
+    "topic" : "Đó là bởi vì ở trong JavaScript nó ...",
+    "slug" : "doan-8",
+    "start_id" : "S0904",
+    "end_id" : "S1032",
+    "start" : 2354.0,
+    "end" : 2743.6,
     "parts" : [ {
       "part" : 1,
-      "start" : 1325.11,
-      "end" : 1502.72,
-      "file" : "01_khai-niem-va-cach-dung-object.mp4"
+      "start" : 2354.0,
+      "end" : 2743.6,
+      "file" : "08_doan-8.mp4"
     } ]
   }, {
-    "id" : "seg_ai_09",
-    "section_no" : 4,
-    "section" : "04_kieu-du-lieu-nang-cao-ham",
+    "id" : "seg_ai_9",
+    "section_no" : 9,
+    "section" : "09_Doan_9",
     "topic_no" : 9,
-    "topic" : "Hàm (Function) - Khai báo và lời gọi hàm (Phần 1)",
-    "slug" : "ham-function-tai-su-dung-logic-phan-1",
-    "start_id" : "S0598",
-    "end_id" : "S0689",
-    "start" : 1502.72,
-    "end" : 1751.34,
+    "topic" : "Đấy anh em thấy không.",
+    "slug" : "doan-9",
+    "start_id" : "S1033",
+    "end_id" : "S1161",
+    "start" : 2743.6,
+    "end" : 3067.7,
     "parts" : [ {
       "part" : 1,
-      "start" : 1502.72,
-      "end" : 1751.34,
-      "file" : "02_ham-function-tai-su-dung-logic-phan-1.mp4"
+      "start" : 2743.6,
+      "end" : 3067.7,
+      "file" : "09_doan-9.mp4"
     } ]
   }, {
     "id" : "seg_ai_10",
-    "section_no" : 4,
-    "section" : "04_kieu-du-lieu-nang-cao-ham",
+    "section_no" : 10,
+    "section" : "10_Doan_10",
     "topic_no" : 10,
-    "topic" : "Hàm (Function) - Tham số và Giá trị trả về (Phần 2)",
-    "slug" : "ham-function-tham-so-va-gia-tri-tra-ve-phan-2",
-    "start_id" : "S0690",
-    "end_id" : "S0763",
-    "start" : 1751.34,
-    "end" : 1990.88,
-    "parts" : [ {
-      "part" : 1,
-      "start" : 1751.34,
-      "end" : 1990.88,
-      "file" : "03_ham-function-tham-so-va-gia-tri-tra-ve-phan-2.mp4"
-    } ]
-  }, {
-    "id" : "seg_ai_11",
-    "section_no" : 4,
-    "section" : "04_kieu-du-lieu-nang-cao-ham",
-    "topic_no" : 11,
-    "topic" : "Mảng (Array) và các thao tác CRUD",
-    "slug" : "mang-array-va-cac-thao-tac-crud",
-    "start_id" : "S0764",
-    "end_id" : "S0857",
-    "start" : 1990.88,
-    "end" : 2232.04,
-    "parts" : [ {
-      "part" : 1,
-      "start" : 1990.88,
-      "end" : 2232.04,
-      "file" : "04_mang-array-va-cac-thao-tac-crud.mp4"
-    } ]
-  }, {
-    "id" : "seg_ai_12",
-    "section_no" : 4,
-    "section" : "04_kieu-du-lieu-nang-cao-ham",
-    "topic_no" : 12,
-    "topic" : "Kiểu dữ liệu String và cơ chế Auto-boxing",
-    "slug" : "kieu-du-lieu-string-va-co-che-autoboxing",
-    "start_id" : "S0858",
-    "end_id" : "S0912",
-    "start" : 2232.04,
-    "end" : 2392.26,
-    "parts" : [ {
-      "part" : 1,
-      "start" : 2232.04,
-      "end" : 2392.26,
-      "file" : "05_kieu-du-lieu-string-va-co-che-autoboxing.mp4"
-    } ]
-  }, {
-    "id" : "seg_ai_13",
-    "section_no" : 5,
-    "section" : "05_lap-trinh-web-co-che-nang-cao",
-    "topic_no" : 13,
-    "topic" : "Tương tác DOM và Event Handler (Phần 1)",
-    "slug" : "dom-va-xu-ly-su-kien-phan-1",
-    "start_id" : "S0913",
-    "end_id" : "S0980",
-    "start" : 2392.26,
-    "end" : 2588.0,
-    "parts" : [ {
-      "part" : 1,
-      "start" : 2392.26,
-      "end" : 2588.0,
-      "file" : "01_dom-va-xu-ly-su-kien-phan-1.mp4"
-    } ]
-  }, {
-    "id" : "seg_ai_14",
-    "section_no" : 5,
-    "section" : "05_lap-trinh-web-co-che-nang-cao",
-    "topic_no" : 14,
-    "topic" : "Thao tác phần tử DOM và cập nhật giao diện (Phần 2)",
-    "slug" : "thao-tac-phan-tu-dom-cap-nhat-giao-dien-phan-2",
-    "start_id" : "S0981",
-    "end_id" : "S1082",
-    "start" : 2588.0,
-    "end" : 2882.14,
-    "parts" : [ {
-      "part" : 1,
-      "start" : 2588.0,
-      "end" : 2882.14,
-      "file" : "02_thao-tac-phan-tu-dom-cap-nhat-giao-dien-phan-2.mp4"
-    } ]
-  }, {
-    "id" : "seg_ai_15",
-    "section_no" : 5,
-    "section" : "05_lap-trinh-web-co-che-nang-cao",
-    "topic_no" : 15,
-    "topic" : "Cơ chế Bất đồng bộ (Asynchronous)",
-    "slug" : "co-che-bat-dong-bo-asynchronous",
-    "start_id" : "S1083",
-    "end_id" : "S1199",
-    "start" : 2882.14,
-    "end" : 3175.8,
-    "parts" : [ {
-      "part" : 1,
-      "start" : 2882.14,
-      "end" : 3175.8,
-      "file" : "03_co-che-bat-dong-bo-asynchronous.mp4"
-    } ]
-  }, {
-    "id" : "seg_ai_16",
-    "section_no" : 5,
-    "section" : "05_lap-trinh-web-co-che-nang-cao",
-    "topic_no" : 16,
-    "topic" : "Lưu trữ dữ liệu với Local Storage",
-    "slug" : "luu-tru-du-lieu-voi-local-storage",
-    "start_id" : "S1200",
-    "end_id" : "S1278",
-    "start" : 3175.8,
-    "end" : 3392.14,
-    "parts" : [ {
-      "part" : 1,
-      "start" : 3175.8,
-      "end" : 3392.14,
-      "file" : "04_luu-tru-du-lieu-voi-local-storage.mp4"
-    } ]
-  }, {
-    "id" : "seg_ai_17",
-    "section_no" : 6,
-    "section" : "06_tong-ket",
-    "topic_no" : 17,
-    "topic" : "Tổng kết và lời khuyên học tập",
-    "slug" : "tong-ket-va-dinh-huong-hoc-tap",
-    "start_id" : "S1279",
+    "topic" : "Bên ở đây, anh em dễ nhìn.",
+    "slug" : "doan-10",
+    "start_id" : "S1162",
     "end_id" : "S1287",
-    "start" : 3392.14,
-    "end" : 3427.57,
+    "start" : 3067.7,
+    "end" : 3427.6,
     "parts" : [ {
       "part" : 1,
-      "start" : 3392.14,
+      "start" : 3067.7,
       "end" : 3427.57,
-      "file" : "01_tong-ket-va-dinh-huong-hoc-tap.mp4"
+      "file" : "10_doan-10.mp4"
     } ]
   } ]
 }

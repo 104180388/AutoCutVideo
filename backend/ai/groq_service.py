@@ -23,6 +23,7 @@ from .post_processor import (
     sanitize_transcript_stem,
 )
 from .prompt_builder import build_initial_prompt
+from .progress import emit_progress, format_mmss
 
 logger = logging.getLogger("AutoCut.AI.Groq")
 
@@ -265,12 +266,22 @@ def transcribe_audio_in_chunks(
     chunk_idx = 0
     start_sec = 0.0
     eff_overlap = max(0.0, min(overlap_sec, chunk_len_sec * 0.25))
+    total_chunks = max(1, int((total_duration + chunk_len_sec - 0.001) // chunk_len_sec))
 
     while start_sec < total_duration:
         chunk_start = max(0.0, start_sec - (eff_overlap if chunk_idx > 0 else 0.0))
         nominal_end = min(total_duration, start_sec + chunk_len_sec)
         curr_len = max(0.1, nominal_end - chunk_start)
         chunk_file = CACHE_DIR / f"chunk_{os.getpid()}_{chunk_idx}.mp3"
+        chunk_num = chunk_idx + 1
+        start_pct = 10.0 + (chunk_idx / total_chunks) * 32.0
+        emit_progress(
+            start_pct,
+            "transcribe",
+            f"Đang bóc băng đoạn âm thanh {chunk_num}/{total_chunks} ({format_mmss(chunk_start)}–{format_mmss(nominal_end)})...",
+            current=chunk_num,
+            total=total_chunks,
+        )
 
         cmd = [
             _resolve_ffmpeg_exe(), "-y",
@@ -325,6 +336,14 @@ def transcribe_audio_in_chunks(
                 seg_copy["end"] = abs_end
                 all_segments.append(seg_copy)
             del chunk_res
+            done_pct = 10.0 + (chunk_num / total_chunks) * 32.0
+            emit_progress(
+                done_pct,
+                "transcribe",
+                f"Đã bóc băng xong đoạn {chunk_num}/{total_chunks} ({len(all_segments)} đoạn thoại).",
+                current=chunk_num,
+                total=total_chunks,
+            )
         finally:
             if chunk_file.exists():
                 try:
@@ -395,6 +414,7 @@ def transcribe_with_groq(
     else:
         temp_mp3 = CACHE_DIR / f"groq_audio_{p.stem}_{os.getpid()}.mp3"
         logger.info(f"[GROQ] Nen audio: {p.name}")
+        emit_progress(12.0, "transcribe", "Đang trích xuất và nén luồng âm thanh (16kHz mono)...")
         extracted = extract_audio_mp3(str(p), str(temp_mp3))
         target_audio = str(temp_mp3) if extracted else str(p)
 
@@ -417,6 +437,7 @@ def transcribe_with_groq(
                 )
             else:
                 logger.info(f"[GROQ] Goi API: {p.name}")
+                emit_progress(20.0, "transcribe", f"Đang gửi âm thanh tới Groq Whisper ({eff_model})...")
                 api_res = call_groq_whisper_api(
                     audio_path=target_audio,
                     api_key=groq_key,
@@ -424,6 +445,7 @@ def transcribe_with_groq(
                     language=eff_language,
                     prompt=initial_prompt,
                 )
+                emit_progress(42.0, "transcribe", "Hoàn tất nhận diện lời thoại từ Groq Whisper.")
         finally:
             if temp_mp3.exists():
                 try:

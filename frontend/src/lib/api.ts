@@ -597,6 +597,8 @@ export async function fetchBackendVideos(): Promise<ApiResponse<BackendVideoItem
   }
 }
 
+import type { AnalyzeProgressSnapshot } from "./analyzeProgress.ts";
+
 export interface AnalyzeResponse {
   status: string;
   mode: string;
@@ -614,6 +616,7 @@ export async function analyzeVideoBackend(payload: {
   duration: number;
   force?: boolean;
   url?: string;
+  analysisId?: string;
 }): Promise<ApiResponse<AnalyzeResponse>> {
   try {
     const requestBody: {
@@ -623,6 +626,7 @@ export async function analyzeVideoBackend(payload: {
       force: boolean;
       hash?: string;
       url?: string;
+      analysisId?: string;
     } = {
       videoName: payload.videoName,
       lesson: payload.lesson,
@@ -634,6 +638,9 @@ export async function analyzeVideoBackend(payload: {
     }
     if (payload.url) {
       requestBody.url = payload.url;
+    }
+    if (payload.analysisId) {
+      requestBody.analysisId = payload.analysisId;
     }
 
     const res = await apiFetch(`${API_BASE}/analyze`, {
@@ -670,6 +677,40 @@ export async function analyzeVideoBackend(payload: {
   }
 }
 
+/**
+ * Đọc tiến độ phân tích AI thực tế từ Backend (`GET /api/video/analyze/progress/{analysisId}`).
+ * Trả về `null` nếu tiến trình chưa kịp đăng ký (404) hoặc mất kết nối tạm thời.
+ */
+export async function fetchAnalyzeProgress(
+  analysisId: string
+): Promise<AnalyzeProgressSnapshot | null> {
+  if (!analysisId) return null;
+  try {
+    const res = await apiFetch(
+      `${API_BASE}/analyze/progress/${encodeURIComponent(analysisId)}`,
+      { method: "GET" }
+    );
+    if (!res.ok) return null;
+    const raw = (await res.json()) as Partial<AnalyzeProgressSnapshot>;
+    if (!raw || typeof raw.percent !== "number") return null;
+    return {
+      analysisId: raw.analysisId || analysisId,
+      status:
+        raw.status === "completed" || raw.status === "failed"
+          ? raw.status
+          : "running",
+      percent: raw.percent,
+      stage: raw.stage || "prepare",
+      message: typeof raw.message === "string" ? raw.message : "",
+      current: typeof raw.current === "number" ? raw.current : undefined,
+      total: typeof raw.total === "number" ? raw.total : undefined,
+      updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface AnalyzeWithAutoSyncOptions {
   videoName: string;
   lesson: string;
@@ -677,6 +718,7 @@ export interface AnalyzeWithAutoSyncOptions {
   hash?: string;
   force?: boolean;
   url?: string;
+  analysisId?: string;
   getLocalBlob?: () => Promise<Blob | null>;
   analyzeFn?: typeof analyzeVideoBackend;
   uploadFn?: typeof uploadVideoFile;
@@ -717,6 +759,7 @@ export async function analyzeVideoWithAutoSync(
     hash: options.hash,
     force: options.force,
     url: serverUrl,
+    analysisId: options.analysisId,
   });
 
   if (
@@ -751,6 +794,7 @@ export async function analyzeVideoWithAutoSync(
           hash: syncedHash,
           force: options.force,
           url: syncedUrl,
+          analysisId: options.analysisId,
         });
         return {
           response: retryRes,

@@ -12,6 +12,7 @@ import {
   checkCache,
   fetchBackendVideos,
   analyzeVideoWithAutoSync,
+  fetchAnalyzeProgress,
   saveProjectToBackend,
   resolveProtectedStreamUrl,
   mergeSelectedClipsBackend,
@@ -28,6 +29,14 @@ import {
   reconcileSelectedSegmentIds,
 } from "@/lib/mergeSelection";
 import { clearAllTimerRefs } from "@/lib/timerManager";
+import {
+  buildAnalyzeProgressSteps,
+  computeWeightedClipProgress,
+  createAnalysisId,
+  getStageSoftCeiling,
+  stepSmoothAnalyzePercent,
+  type AnalyzeStage,
+} from "@/lib/analyzeProgress";
 import { syncSingleClipDuration } from "@/lib/playbackSync";
 
 import { StudioSidebar } from "@/components/StudioSidebar";
@@ -1314,99 +1323,97 @@ export default function Home() {
 
   const handleAnalyzeAI = useCallback(async (forceRefresh: boolean = false) => {
     const shouldForce = forceRefresh === true;
-    setIsAnalyzing(true);
-    setAnalysisProgress(5);
-    setAnalysisStep(
-      shouldForce
-        ? "Đang chạy lại AI từ đầu (bỏ qua cache, yêu cầu bóc băng & phân đoạn thật)..."
-        : "Đang kết nối AI Engine & trích xuất đặc trưng âm thanh..."
-    );
+    const initialMsg = shouldForce
+      ? "Đang chạy lại AI từ đầu (bỏ qua cache, yêu cầu bóc băng & phân đoạn thật)..."
+      : "Đang khởi tạo AI Engine & kiểm tra nguồn media...";
 
     if (progressTimerRef.current) clearInterval(progressTimerRef.current);
     if (analyzeTickerRef.current) clearInterval(analyzeTickerRef.current);
-    const startTime = Date.now();
-    progressTimerRef.current = setInterval(() => {
-      const elapsed = (Date.now() - startTime) / 1000;
-      setAnalysisProgress((prev) => {
-        let target = prev;
-        if (elapsed < 3) {
-          target = Math.min(25, 5 + elapsed * 6.5);
-          setAnalysisStep("Đang tách âm thanh & gọi Whisper STT nhận diện lời thoại...");
-        } else if (elapsed < 8) {
-          target = Math.min(55, 25 + (elapsed - 3) * 6);
-          setAnalysisStep("Whisper hoàn tất, Gemini đang sửa chính tả & tách câu đơn...");
-        } else if (elapsed < 14) {
-          target = Math.min(78, 55 + (elapsed - 8) * 3.8);
-          setAnalysisStep("Gemini đang phân tích ngữ nghĩa & chia đoạn theo chủ đề...");
-        } else if (elapsed < 20) {
-          target = Math.min(92, 78 + (elapsed - 14) * 2.3);
-          setAnalysisStep("Đang tối ưu độ dài phân đoạn (< 7 phút) & đồng bộ hóa...");
-        } else {
-          target = Math.min(96, 92 + (elapsed - 20) * 0.4);
-          setAnalysisStep("Đang hoàn tất lưu file phân đoạn và chuẩn bị hiển thị...");
-        }
-        return Number(target.toFixed(1));
-      });
-    }, 200);
+    progressTimerRef.current = null;
+    analyzeTickerRef.current = null;
 
+    setIsAnalyzing(true);
     setIsProgressModalOpen(true);
     setProgressModalMode("analyze");
-    setProgressPercent(15);
     setProgressError(null);
-    setProgressActionText("Đang kiểm định cấu trúc media và trích xuất audio qua ffprobe...");
 
-    const initialSteps: ProgressStep[] = [
-      {
-        id: "step-probe",
-        title: "1. Kiểm tra cấu trúc media & ffprobe",
-        description: "Xác thực codec video, luồng âm thanh và thời lượng tổng thể.",
-        status: "running",
-      },
-      {
-        id: "step-whisper",
-        title: "2. Nhận dạng giọng nói (Whisper Speech-to-Text)",
-        description: "Trích xuất audio và nhận diện từng câu thoại chính xác theo dấu thời gian cho toàn bộ video.",
-        status: "pending",
-      },
-      {
-        id: "step-segment",
-        title: "3. Phân đoạn chủ đề AI & kẹp mốc thời gian",
-        description: "Phân tích ngữ nghĩa để chia bài học thành các phân đoạn logic trên Timeline.",
-        status: "pending",
-      },
-      {
-        id: "step-sync",
-        title: "4. Đồng bộ dữ liệu lên Timeline Studio",
-        description: "Khởi tạo các khối phân đoạn và sẵn sàng biên tập.",
-        status: "pending",
-      },
-    ];
-    setProgressSteps(initialSteps);
+    // Bộ điều phối tiến độ chạy mượt từng 1% một (bám theo tiến độ thật từ Backend, không nhảy cóc)
+    let displayedPercent = 1;
+    let targetPercent = 2;
+    let softCeiling = 9;
+    let ticksSinceLastCreep = 0;
+    let lastStage: AnalyzeStage = "prepare";
 
-    let tickerP = 15;
-    analyzeTickerRef.current = setInterval(() => {
-      tickerP = Math.min(85, tickerP + Math.floor(Math.random() * 8) + 4);
-      setProgressPercent(tickerP);
-      if (tickerP >= 30 && tickerP < 60) {
-        setProgressActionText("Đang bóc băng lời thoại bằng mô hình Whisper cho từng video...");
-        setProgressSteps((prev) =>
-          prev.map((s) => {
-            if (s.id === "step-probe") return { ...s, status: "completed" };
-            if (s.id === "step-whisper") return { ...s, status: "running" };
-            return s;
-          })
-        );
-      } else if (tickerP >= 60) {
-        setProgressActionText("Đang phân chia chủ đề AI và đồng bộ mốc thời gian nối tiếp...");
-        setProgressSteps((prev) =>
-          prev.map((s) => {
-            if (s.id === "step-probe" || s.id === "step-whisper") return { ...s, status: "completed" };
-            if (s.id === "step-segment") return { ...s, status: "running" };
-            return s;
-          })
-        );
+    const commitDisplayedPercent = (nextPct: number) => {
+      displayedPercent = nextPct;
+      setAnalysisProgress(nextPct);
+      setProgressPercent(nextPct);
+    };
+
+    const stopDisplayStepper = () => {
+      if (progressTimerRef.current) {
+        clearInterval(progressTimerRef.current);
+        progressTimerRef.current = null;
       }
-    }, 600);
+    };
+
+    const applyUnifiedProgress = (
+      percent: number,
+      stage: AnalyzeStage,
+      message: string,
+      current?: number,
+      total?: number,
+      customSoftCeiling?: number
+    ) => {
+      const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : targetPercent));
+      if (stage === "completed") {
+        targetPercent = 100;
+        softCeiling = 100;
+        lastStage = "completed";
+      } else if (stage === "failed") {
+        stopDisplayStepper();
+        softCeiling = displayedPercent;
+      } else {
+        targetPercent = Math.max(targetPercent, clamped);
+        const stageCap =
+          typeof customSoftCeiling === "number"
+            ? customSoftCeiling
+            : getStageSoftCeiling(stage, clamped, current, total);
+        softCeiling = Math.max(targetPercent, Math.min(99, stageCap));
+        lastStage = stage;
+      }
+
+      const cleanMsg = message || initialMsg;
+      setAnalysisStep(cleanMsg);
+      setProgressActionText(cleanMsg);
+      setProgressSteps(
+        buildAnalyzeProgressSteps(
+          stage,
+          current,
+          total,
+          cleanMsg,
+          stage === "failed" ? lastStage : undefined
+        )
+      );
+    };
+
+    commitDisplayedPercent(1);
+    applyUnifiedProgress(2, "prepare", initialMsg);
+
+    // Nhịp 55ms tăng tối đa đúng +1% mỗi nhịp để đuổi kịp mốc thật từ Backend hoặc nhích nhẹ trong phạm vi giai đoạn hiện tại
+    progressTimerRef.current = setInterval(() => {
+      const stepped = stepSmoothAnalyzePercent({
+        displayed: displayedPercent,
+        target: targetPercent,
+        softCeiling,
+        ticksSinceLastCreep,
+        creepEveryTicks: 24,
+      });
+      ticksSinceLastCreep = stepped.nextTicksSinceLastCreep;
+      if (stepped.nextDisplayed !== displayedPercent) {
+        commitDisplayedPercent(stepped.nextDisplayed);
+      }
+    }, 55);
 
     try {
       const totalSecs = Math.max(
@@ -1414,21 +1421,15 @@ export default function Home() {
         data.segments.reduce((max, s) => Math.max(max, s.end), 0)
       );
 
-      const finalizeAnalysisSuccess = async (segCount: number, sentCount: number) => {
+      const finalizeAnalysisSuccess = (segCount: number, sentCount: number) => {
         if (analyzeTickerRef.current) {
           clearInterval(analyzeTickerRef.current);
           analyzeTickerRef.current = null;
         }
-        if (progressTimerRef.current) {
-          clearInterval(progressTimerRef.current);
-          progressTimerRef.current = null;
-        }
-        setAnalysisProgress(100);
-        setAnalysisStep("✓ Hoàn tất phân tích AI 100%!");
-        setProgressPercent(100);
-        setProgressActionText(`Đã hoàn tất phân tích ${segCount} phân đoạn và bóc băng ${sentCount} câu thoại!`);
-        setProgressSteps((prev) => prev.map((s) => ({ ...s, status: "completed" })));
-        await new Promise((r) => setTimeout(r, 450));
+        stopDisplayStepper();
+        const doneMsg = `Đã hoàn tất phân tích ${segCount} phân đoạn và bóc băng ${sentCount} câu thoại!`;
+        commitDisplayedPercent(100);
+        applyUnifiedProgress(100, "completed", doneMsg);
         setIsAnalyzing(false);
         setAnalysisProgress(0);
         setAnalysisStep("");
@@ -1450,6 +1451,7 @@ export default function Home() {
             },
           ];
 
+      const clipDurations = clipsToAnalyze.map((c) => Math.max(1, c.duration || 0));
       const libVideos = getLibraryVideos();
       const analyzedClipsData: Array<{
         clip: JoinedVideoClip;
@@ -1460,13 +1462,67 @@ export default function Home() {
       for (let i = 0; i < clipsToAnalyze.length; i++) {
         const clip = clipsToAnalyze[i];
         const clipDur = Math.max(1, clip.duration || 0);
+        const clipPrefix =
+          clipsToAnalyze.length > 1 ? `[Video ${i + 1}/${clipsToAnalyze.length}] ` : "";
         let clipSentences: Sentence[] = [];
         let clipSegments: Segment[] = [];
 
-        // 1. ƯU TIÊN SỐ 1: Gọi trực tiếp Backend AI Spring Boot (/api/video/analyze) để chạy Gemini Segmenter
+        // 1. ƯU TIÊN SỐ 1: Gọi trực tiếp Backend AI Spring Boot (/api/video/analyze) kèm analysisId để poll tiến độ THẬT
         // Nếu uploads/ thiếu tệp nhưng trình duyệt còn giữ video trong IndexedDB, tự động đồng bộ lên Backend rồi thử lại.
         const videoUrlToSend = clip.url || externalVideoUrl || undefined;
         let backendHttpError: string | null = null;
+        const clipAnalysisId = createAnalysisId();
+        let pollInFlight = false;
+
+        applyUnifiedProgress(
+          computeWeightedClipProgress(clipDurations, i, 2),
+          "prepare",
+          `${clipPrefix}${initialMsg}`,
+          undefined,
+          undefined,
+          computeWeightedClipProgress(clipDurations, i, getStageSoftCeiling("prepare", 2))
+        );
+
+        if (analyzeTickerRef.current) {
+          clearInterval(analyzeTickerRef.current);
+          analyzeTickerRef.current = null;
+        }
+        analyzeTickerRef.current = setInterval(() => {
+          if (pollInFlight) return;
+          pollInFlight = true;
+          void fetchAnalyzeProgress(clipAnalysisId)
+            .then((snap) => {
+              if (!snap) return;
+              // Giữ trần 98% khi đang chờ frontend đồng bộ Timeline sau khi backend xong clip cuối
+              const rawClipPct =
+                snap.status === "completed" ? 98 : Math.min(98, snap.percent);
+              const overallPct = computeWeightedClipProgress(clipDurations, i, rawClipPct);
+              const stageToShow: AnalyzeStage =
+                snap.status === "completed" ? "finalize" : snap.stage;
+              const rawStageCeiling = getStageSoftCeiling(
+                stageToShow,
+                rawClipPct,
+                snap.current,
+                snap.total
+              );
+              const weightedCeiling = computeWeightedClipProgress(
+                clipDurations,
+                i,
+                Math.min(98, rawStageCeiling)
+              );
+              applyUnifiedProgress(
+                overallPct,
+                stageToShow,
+                `${clipPrefix}${snap.message || "Đang phân tích AI..."}`,
+                snap.current,
+                snap.total,
+                weightedCeiling
+              );
+            })
+            .finally(() => {
+              pollInFlight = false;
+            });
+        }, 800);
 
         try {
           const clipHash =
@@ -1479,6 +1535,7 @@ export default function Home() {
             hash: clipHash || undefined,
             force: shouldForce,
             url: videoUrlToSend,
+            analysisId: clipAnalysisId,
             getLocalBlob: () => getVideoBlob(clip.fileName),
           });
           if (syncResult.syncedHash && syncResult.syncedHash !== currentVideoHash) {
@@ -1506,12 +1563,16 @@ export default function Home() {
           }
         } catch (backendErr) {
           console.warn(`Backend AI warning cho video "${clip.fileName}":`, backendErr);
+        } finally {
+          if (analyzeTickerRef.current) {
+            clearInterval(analyzeTickerRef.current);
+            analyzeTickerRef.current = null;
+          }
         }
 
         if (clipSegments.length === 0 && backendHttpError) {
-          setProgressPercent(100);
+          applyUnifiedProgress(displayedPercent, "failed", "Phân tích AI trên Backend gặp lỗi.");
           setProgressError(backendHttpError);
-          setProgressActionText("Phân tích AI trên Backend gặp lỗi.");
           showToast("error", `❌ Lỗi phân tích AI: ${backendHttpError}`);
           return;
         }
@@ -1533,6 +1594,11 @@ export default function Home() {
 
         // 3. Dự phòng: Gọi Groq Whisper / file transcript API (/api/groq) nếu vẫn chưa có phân đoạn
         if (clipSegments.length === 0) {
+          applyUnifiedProgress(
+            computeWeightedClipProgress(clipDurations, i, 35),
+            "transcribe",
+            `${clipPrefix}Backend ngoại tuyến — đang bóc băng dự phòng qua Groq API...`
+          );
           try {
             const groqFormData = new FormData();
             groqFormData.append("videoName", clip.fileName);
@@ -1598,6 +1664,7 @@ export default function Home() {
       }
 
       // 5. Offset toàn bộ câu thoại và phân đoạn theo mốc thời gian nối tiếp trên Timeline
+      applyUnifiedProgress(98, "finalize", "Đang đồng bộ phân đoạn & lời thoại lên Timeline Studio...");
       const allSegments: Segment[] = [];
       const allSentences: Sentence[] = [];
       let cumulativeTopicNo = 1;
@@ -1706,8 +1773,10 @@ export default function Home() {
       );
     } catch (err) {
       console.error("Lỗi trong quá trình phân tích AI:", err);
-      setProgressError(err instanceof Error ? err.message : "Đã có lỗi xảy ra khi phân tích AI");
-      showToast("error", `Lỗi phân tích AI: ${err instanceof Error ? err.message : "Thất bại"}`);
+      const errMsg = err instanceof Error ? err.message : "Đã có lỗi xảy ra khi phân tích AI";
+      applyUnifiedProgress(displayedPercent, "failed", errMsg);
+      setProgressError(errMsg);
+      showToast("error", `Lỗi phân tích AI: ${errMsg}`);
     } finally {
       if (progressTimerRef.current) clearInterval(progressTimerRef.current);
       if (analyzeTickerRef.current) clearInterval(analyzeTickerRef.current);

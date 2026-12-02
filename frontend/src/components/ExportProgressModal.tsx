@@ -82,7 +82,18 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
   const [exportFormat, setExportFormat] = useState<"separate" | "merged">("separate");
   const [downloadSelectedPaths, setDownloadSelectedPaths] = useState<string[]>([]);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const seenClipPathsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!isOpen || !isRunning) return;
+    setElapsedSeconds(0);
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isOpen, isRunning]);
 
   useEffect(() => {
     if (isOpen && isSelectingSegments) {
@@ -346,14 +357,14 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
             {/* Progress Track */}
             <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden p-0.5 border border-slate-200/60">
               <div
-                className={`h-full rounded-full transition-all duration-300 relative ${
+                className={`h-full rounded-full transition-all duration-150 ease-out relative ${
                   isFailed
                     ? "bg-rose-500"
                     : isCompleted
                     ? "bg-emerald-500"
                     : "bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-500"
                 }`}
-                style={{ width: `${Math.max(3, Math.min(100, progressPercent))}%` }}
+                style={{ width: `${Math.max(1, Math.min(100, progressPercent))}%` }}
               >
                 {isRunning && (
                   <div className="absolute inset-0 bg-white/20 animate-pulse" />
@@ -361,16 +372,24 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
               </div>
             </div>
 
-            <p className="text-xs text-slate-500 flex items-center justify-between">
+            <p className="text-xs text-slate-500 flex items-center justify-between gap-2">
               <span>
                 {isRunning
-                  ? "Hệ thống đang thực thi FFmpeg libx264, vui lòng không tải lại trang..."
+                  ? mode === "render"
+                    ? "Hệ thống đang thực thi FFmpeg libx264, vui lòng không tải lại trang..."
+                    : "Tiến độ cập nhật trực tiếp theo từng giai đoạn AI trên máy chủ, vui lòng không tải lại trang..."
                   : isCompleted
-                  ? "Tất cả các mốc thời gian đã được áp dụng padding_start (0.3s) và padding_end (0.5s)."
+                  ? mode === "render"
+                    ? "Tất cả các mốc thời gian đã được áp dụng padding_start (0.3s) và padding_end (0.5s)."
+                    : "Toàn bộ lời thoại và phân đoạn chủ đề đã được đồng bộ lên Timeline Studio."
                   : "Vui lòng kiểm tra lại kết nối hoặc file video nguồn."}
               </span>
-              <span className="font-mono text-slate-400">
-                {mode === "render" ? "Accurate Cut (SV1)" : "Whisper AI STT"}
+              <span className="font-mono text-slate-400 shrink-0">
+                {isRunning && elapsedSeconds > 0
+                  ? `Đã chạy ${formatTime(elapsedSeconds)}`
+                  : mode === "render"
+                  ? "Accurate Cut (SV1)"
+                  : "AutoCut AI Pipeline"}
               </span>
             </p>
           </div>
@@ -400,6 +419,8 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
                     className={`flex items-start gap-3 p-3 rounded-xl transition ${
                       st.status === "running"
                         ? "bg-indigo-50/70 border border-indigo-200/80"
+                        : st.status === "error"
+                        ? "bg-rose-50/70 border border-rose-200/80"
                         : st.status === "completed"
                         ? "bg-slate-50/80 border border-slate-100"
                         : "bg-white border border-slate-100/60 opacity-60"
@@ -410,6 +431,8 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
                         <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                       ) : st.status === "running" ? (
                         <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
+                      ) : st.status === "error" ? (
+                        <AlertCircle className="w-4 h-4 text-rose-500" />
                       ) : (
                         <div className="w-4 h-4 rounded-full border border-slate-300 flex items-center justify-center text-[10px] text-slate-400 font-bold">
                           {i + 1}

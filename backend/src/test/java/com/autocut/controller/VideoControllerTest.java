@@ -714,4 +714,49 @@ class VideoControllerTest {
         ResponseEntity<?> notFound = mockController.getExportJobStatus("non-existent-job-id");
         Assertions.assertEquals(HttpStatus.NOT_FOUND, notFound.getStatusCode());
     }
+
+    @Test
+    @DisplayName("GET /api/video/analyze/progress/{analysisId} đọc tiến độ @@PROGRESS@@ đơn điệu, không lùi % và chặn IDOR")
+    void testAnalyzeProgress_ParsesStructuredStdoutEventsMonotonicallyAndProtectsOwner() {
+        String analysisId = "ana_test_progress_12345";
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, controller.getAnalyzeProgress(analysisId).getStatusCode());
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, controller.getAnalyzeProgress("bad id!@#").getStatusCode());
+
+        controller.initAnalyzeProgress(analysisId, 10L);
+        controller.consumeAnalyzeProgressLine(
+                analysisId,
+                "\r[AI Refiner] [###] 45.0% @@PROGRESS@@ {\"percent\":54.5,\"stage\":\"refine\",\"current\":6,\"total\":14,\"message\":\"Đang hiệu đính lô 6/14\"}"
+        );
+        controller.consumeAnalyzeProgressLine(
+                analysisId,
+                "@@PROGRESS@@ {\"percent\":40.0,\"stage\":\"refine\",\"message\":\"Sự kiện cũ hơn\"}"
+        );
+
+        ResponseEntity<?> res = controller.getAnalyzeProgress(analysisId);
+        Assertions.assertEquals(HttpStatus.OK, res.getStatusCode());
+        Assertions.assertInstanceOf(Map.class, res.getBody());
+        Map<?, ?> body = (Map<?, ?>) res.getBody();
+        Assertions.assertEquals("running", body.get("status"));
+        Assertions.assertEquals(54.5, ((Number) body.get("percent")).doubleValue(), 0.01);
+        Assertions.assertEquals("refine", body.get("stage"));
+        Assertions.assertEquals(6, ((Number) body.get("current")).intValue());
+        Assertions.assertEquals(14, ((Number) body.get("total")).intValue());
+        Assertions.assertEquals("Đang hiệu đính lô 6/14", body.get("message"));
+
+        org.springframework.security.core.context.SecurityContext prevCtx =
+                org.springframework.security.core.context.SecurityContextHolder.getContext();
+        try {
+            var otherPrincipal = new com.autocut.auth.AuthPrincipal(99L, "other@test.com", "USER", false, "jti-99");
+            var auth = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                    otherPrincipal, null, List.of()
+            );
+            var ctx = org.springframework.security.core.context.SecurityContextHolder.createEmptyContext();
+            ctx.setAuthentication(auth);
+            org.springframework.security.core.context.SecurityContextHolder.setContext(ctx);
+
+            Assertions.assertEquals(HttpStatus.NOT_FOUND, controller.getAnalyzeProgress(analysisId).getStatusCode());
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.setContext(prevCtx);
+        }
+    }
 }

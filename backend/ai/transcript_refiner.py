@@ -42,6 +42,7 @@ from .post_processor import (
     split_segment_into_timed_sentences,
 )
 from .whisper_service import format_duration, build_progress_bar
+from .progress import emit_progress
 
 logger = logging.getLogger("AutoCut.AI.Refiner")
 PROJECT_ROOT = resolve_work_dir()
@@ -1119,6 +1120,14 @@ class TranscriptRefiner:
         def write_progress(completed: int, label_batch: List[Sentence], b_num: int):
             elapsed_ref = time.perf_counter() - refine_start_wall
             percent_ref = (completed / total_batches) * 100.0 if total_batches > 0 else 100.0
+            mapped_pct = 43.0 + (percent_ref / 100.0) * 28.0
+            emit_progress(
+                mapped_pct,
+                "refine",
+                f"Đang hiệu đính & tách câu (lô {b_num}/{total_batches}, {label_batch[0].id}–{label_batch[-1].id})...",
+                current=max(1, completed if completed > 0 else b_num),
+                total=total_batches,
+            )
             if completed > 0:
                 avg_per_batch = elapsed_ref / completed
                 eta_ref = avg_per_batch * (total_batches - completed)
@@ -1133,6 +1142,15 @@ class TranscriptRefiner:
             )
             sys.stdout.flush()
 
+        if total_batches > 0:
+            emit_progress(
+                43.0,
+                "refine",
+                f"Bắt đầu hiệu đính chính tả & tách câu ({total_batches} lô)...",
+                current=0,
+                total=total_batches,
+            )
+
         workers = max(1, min(int(effective_workers or 1), total_batches)) if total_batches > 0 else 1
         if workers <= 1:
             for idx, batch in enumerate(batches):
@@ -1140,6 +1158,14 @@ class TranscriptRefiner:
                 prev_ctx = batches[idx - 1][-2:] if (idx > 0 and len(batches[idx - 1]) >= 2) else None
                 batch_results[idx] = self._refine_single_batch(
                     idx + 1, batch, terms_hint, abort_event, prev_context=prev_ctx
+                )
+                done_pct = 43.0 + ((idx + 1) / total_batches) * 28.0
+                emit_progress(
+                    done_pct,
+                    "refine",
+                    f"Đã hiệu đính xong lô {idx + 1}/{total_batches}.",
+                    current=idx + 1,
+                    total=total_batches,
                 )
         else:
             completed_count = 0
@@ -1175,6 +1201,13 @@ class TranscriptRefiner:
                 f"Hoàn tất trong: {format_duration(total_ref_elapsed)}                        \n"
             )
             sys.stdout.flush()
+            emit_progress(
+                72.0,
+                "refine",
+                f"Hoàn tất hiệu đính {total_batches}/{total_batches} lô ({len(refined_items)} câu thoại).",
+                current=total_batches,
+                total=total_batches,
+            )
 
         digit_count = 5 if len(refined_items) > 9999 else 4
         new_sentences: List[Sentence] = []
@@ -1426,6 +1459,11 @@ DANH SÁCH CÂU TRANSCRIPT:
 
         sentence_map = {s.id: s for s in sentences}
         raw_topics: List[Dict[str, Any]] = []
+        emit_progress(
+            74.0,
+            "segment",
+            f"Đang phân tích ngữ nghĩa {len(sentences)} câu thoại để chia chủ đề...",
+        )
 
         # Tự động chuyển force_ai = False nếu refiner là mock offline (không có models_to_try)
         if not getattr(self, "models_to_try", None):
@@ -1464,6 +1502,14 @@ DANH SÁCH CÂU TRANSCRIPT:
             merged_sections_raw: List[Dict[str, Any]] = []
             sec_counter = 0
             for w_idx, win_sents in enumerate(windows, start=1):
+                win_start_pct = 74.0 + ((w_idx - 1) / max(1, len(windows))) * 14.0
+                emit_progress(
+                    win_start_pct,
+                    "segment",
+                    f"Đang phân đoạn chủ đề AI (cửa sổ {w_idx}/{len(windows)})...",
+                    current=w_idx,
+                    total=len(windows),
+                )
                 win_lines = [f"{s.id}: {s.text}" for s in win_sents]
                 win_dur = round(max(1.0, win_sents[-1].end - win_sents[0].start), 2)
                 win_prompt = self._build_segment_prompt(
@@ -1550,12 +1596,15 @@ DANH SÁCH CÂU TRANSCRIPT:
                 drop_labels=drop_labels,
                 outline_text=effective_outline,
             )
+            emit_progress(78.0, "segment", "Đang gọi AI LLM chia phân đoạn chủ đề & đặt tiêu đề...")
             raw_topics, _ = self._call_segment_llm_with_retries(
                 prompt,
                 force_ai=force_ai,
                 max_retries=max_retries,
                 write_llm_raw=True,
             )
+
+        emit_progress(88.0, "segment", "Đang tối ưu độ dài phân đoạn & kẹp ranh giới câu...")
 
         # 2. Nếu force_ai=False và Gemini không khả dụng: mới dùng fallback chia đều từ câu thật
         # Đã gọi AI xong: nhả chuỗi prompt lớn và danh sách dòng đã format
@@ -1771,6 +1820,7 @@ DANH SÁCH CÂU TRANSCRIPT:
                 seg["parts"][0]["start"] = seg["start"]
                 seg["parts"][0]["end"] = seg["end"]
 
+        emit_progress(93.0, "segment", f"Hoàn tất chia {len(clean_segments)} phân đoạn chủ đề.")
         return {
             "video": transcript.video,
             "lesson": lesson_name,
