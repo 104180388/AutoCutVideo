@@ -4,14 +4,26 @@
 import logging
 import os
 import re
+import tempfile
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, Union
 import yaml
 from dotenv import load_dotenv
 
 # Tải biến môi trường từ .env (ưu tiên cấu hình trong .env hơn biến môi trường hệ thống)
 load_dotenv(override=True)
+
+
+def resolve_work_dir() -> Path:
+    """Trả về thư mục làm việc cho cache/transcripts/segments/output (mặc định là thư mục gốc dự án).
+
+    Đặt biến môi trường AUTOCUT_WORK_DIR để cô lập toàn bộ dữ liệu sinh ra (dùng cho E2E sandbox).
+    """
+    override = (os.getenv("AUTOCUT_WORK_DIR") or "").strip()
+    if override:
+        return Path(override).resolve()
+    return Path(__file__).resolve().parent.parent.parent
 
 
 def load_yaml_config(config_path: Optional[str] = None) -> Dict[str, Any]:
@@ -81,16 +93,35 @@ class AIConfig:
             or "https://api.groq.com/openai/v1/audio/transcriptions"
         )
 
-        # Gemini API Key & Model
+        # Google Gemini (Model LLM chính cho chau chuốt câu từ & phân đoạn)
         self.gemini_api_key: str = (
             os.getenv("GEMINI_API_KEY")
             or os.getenv("LLM_API_KEY")
             or ""
         )
-        self.gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+        self.gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
-        # Thư mục cache, output và segments duy nhất tại thư mục gốc AutoCut
-        project_root = Path(__file__).resolve().parent.parent.parent
+        # Groq Cloud (Whisper STT chính + Qwen làm LLM dự phòng cuối khi Gemini hết quota; không dùng openai/gpt-oss)
+        self.groq_api_key: str = (
+            os.getenv("GROQ_API_KEY")
+            or os.getenv("WHISPER_API_KEY")
+            or transcript_cfg.get("api_key")
+            or ""
+        )
+        self.groq_fallback_model: str = (os.getenv("GROQ_FALLBACK_MODEL") or "qwen/qwen3.8-27b").strip()
+        self.groq_api_url: str = os.getenv(
+            "GROQ_API_URL",
+            "https://api.groq.com/openai/v1/chat/completions",
+        )
+
+        # Tùy chọn: Endpoint OpenAI-compatible riêng cho bước Phân đoạn (Segmenter)
+        # Chỉ kích hoạt khi cấu hình đủ cả 3 biến; không ảnh hưởng bước Chau chuốt (Refiner).
+        self.segment_llm_api_key: str = (os.getenv("SEGMENT_LLM_API_KEY") or "").strip()
+        self.segment_llm_api_url: str = (os.getenv("SEGMENT_LLM_API_URL") or "").strip()
+        self.segment_llm_model: str = (os.getenv("SEGMENT_LLM_MODEL") or "").strip()
+
+        # Thư mục cache, output và segments (mặc định tại thư mục gốc AutoCut, hỗ trợ cô lập qua AUTOCUT_WORK_DIR)
+        project_root = resolve_work_dir()
         self.cache_dir: str = os.getenv("CACHE_DIR", str(project_root / "cache"))
         self.output_dir: str = os.getenv("OUTPUT_DIR", str(project_root / "output"))
         self.segments_dir: str = os.getenv("SEGMENTS_DIR", str(project_root / "segments"))
@@ -109,9 +140,13 @@ _API_ERROR_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
         "TOKEN_OR_QUOTA_EXHAUSTED",
         "Het token/quota",
         re.compile(
-            r"(?<![\w.])(?:429|413)(?![\w.])|resource_exhausted|quota|rate_limit|rate limit"
-            r"|too many requests|insufficient_quota|context_length|context length|max_tokens"
+            r"(?<![\w.])(?:429|413|402)(?![\w.])|resource_exhausted|quota|rate_limit|rate limit"
+            r"|too many requests|insufficient_quota|insufficient_balance|insufficient balance"
+            r"|insufficient_credit|insufficient credit|context_length|context length"
             r"|payload too large|token limit|token quota|het token"
+            r"|tokens?\s+(?:per\s+minute|limit|quota|exceeded|exhausted)"
+            r"|max[_ ]?tokens?\s+(?:exceeded|limit|reached)"
+            r"|exceed(?:ed|s)?\s+(?:the\s+)?(?:max\w*\s+)?tokens?"
         ),
     ),
     (
@@ -123,11 +158,6 @@ _API_ERROR_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
         ),
     ),
     (
-        "TOKEN_OR_QUOTA_EXHAUSTED",
-        "Het token/quota",
-        re.compile(r"\btokens?\b"),
-    ),
-    (
         "API_UNREACHABLE",
         "Loi ket noi/model",
         re.compile(
@@ -136,6 +166,34 @@ _API_ERROR_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
         ),
     ),
 )
+
+
+def atomic_write_text(path: Union[str, Path], content: str, encoding: str = "utf-8") -> Path:
+    """Ghi tệp an toàn (atomic): ghi vào file tạm cùng thư mục rồi os.replace để tránh hỏng JSON khi bị kill giữa chừng."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=str(target.parent),
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = tmp_file.name
+            tmp_file.write(content)
+            tmp_file.flush()
+        os.replace(tmp_path, target)
+        tmp_path = None
+        return target
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def classify_ai_api_error(err: Exception) -> Tuple[str, str]:

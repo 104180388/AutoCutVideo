@@ -34,7 +34,7 @@ except Exception:
 
 from .models import Sentence, TranscriptOutput
 from .prompt_builder import build_initial_prompt
-from .config_loader import default_ai_config
+from .config_loader import atomic_write_text, default_ai_config
 from .post_processor import post_process_transcript, merge_fragmented_segments, sanitize_transcript_stem
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -248,18 +248,6 @@ class WhisperTranscriber:
         if not media_p.exists():
             raise FileNotFoundError(f"Không tìm thấy tệp phương tiện: {media_path}")
 
-        groq_api_key = (
-            getattr(default_ai_config, "whisper_api_key", None)
-            or os.getenv("WHISPER_API_KEY")
-        )
-        if groq_api_key and groq_api_key.startswith("gsk_"):
-            try:
-                from .groq_service import transcribe_with_groq
-                logger.info(f"[*] Su dung Groq Whisper Cloud API cho {media_p.name}...")
-                return transcribe_with_groq(media_path, api_key=groq_api_key, output_file=output_file)
-            except Exception as groq_err:
-                logger.warning(f"[!] Groq API gap su co ({groq_err}), chuyen sang chay offline Faster-Whisper...")
-
         logger.info(f"Dang tinh SHA-256 hash cho tep {media_p.name}...")
         file_hash = compute_file_sha256(str(media_p))
         cache_file = self.get_cache_path(file_hash)
@@ -276,14 +264,37 @@ class WhisperTranscriber:
                 if out_p.parent.name == "transcripts":
                     clean_stem = sanitize_transcript_stem(out_p.name.replace("_transcript.json", "").replace(".json", ""))
                     out_p = out_p.parent / f"{clean_stem}_transcript.json"
-                out_p.parent.mkdir(parents=True, exist_ok=True)
-                with open(out_p, "w", encoding="utf-8") as f:
-                    f.write(transcript_obj.model_dump_json(indent=2, exclude_none=True))
+                atomic_write_text(out_p, transcript_obj.model_dump_json(indent=2, exclude_none=True))
             return transcript_obj
+
+        use_outline = getattr(default_ai_config, "use_outline_as_prompt", True)
+        effective_outline = outline_text if use_outline else None
+
+        groq_api_key = (
+            getattr(default_ai_config, "whisper_api_key", None)
+            or os.getenv("WHISPER_API_KEY")
+        )
+        if groq_api_key and groq_api_key.startswith("gsk_"):
+            try:
+                from .groq_service import transcribe_with_groq
+                logger.info(f"[*] Su dung Groq Whisper Cloud API cho {media_p.name}...")
+                try:
+                    groq_res = transcribe_with_groq(
+                        media_path,
+                        api_key=groq_api_key,
+                        output_file=output_file,
+                        outline_text=effective_outline,
+                    )
+                except TypeError:
+                    groq_res = transcribe_with_groq(media_path, api_key=groq_api_key, output_file=output_file)
+                atomic_write_text(cache_file, groq_res.model_dump_json(indent=2, exclude_none=True))
+                return groq_res
+            except Exception as groq_err:
+                logger.warning(f"[!] Groq API gap su co ({groq_err}), chuyen sang chay offline Faster-Whisper...")
 
         logger.info(f"[CACHE MISS] Chua co cache cho {media_p.name}. Tien hanh boc bang voi Whisper...")
 
-        initial_prompt = build_initial_prompt(outline_text)
+        initial_prompt = build_initial_prompt(effective_outline)
         logger.info(f"Da tao initial_prompt nang cao: '{initial_prompt}'")
 
         transcribe_kwargs = dict(
@@ -374,9 +385,7 @@ class WhisperTranscriber:
             sentences=sentences
         )
 
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(cache_file, "w", encoding="utf-8") as f:
-            f.write(transcript_output.model_dump_json(indent=2, exclude_none=True))
+        atomic_write_text(cache_file, transcript_output.model_dump_json(indent=2, exclude_none=True))
         logger.info(f"Da luu transcript vao cache: {cache_file}")
 
         if output_file:
@@ -384,9 +393,7 @@ class WhisperTranscriber:
             if out_p.parent.name == "transcripts":
                 clean_stem = sanitize_transcript_stem(out_p.name.replace("_transcript.json", "").replace(".json", ""))
                 out_p = out_p.parent / f"{clean_stem}_transcript.json"
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            with open(out_p, "w", encoding="utf-8") as f:
-                f.write(transcript_output.model_dump_json(indent=2, exclude_none=True))
+            atomic_write_text(out_p, transcript_output.model_dump_json(indent=2, exclude_none=True))
             logger.info(f"Đã xuất tệp transcript: {out_p}")
 
         return transcript_output

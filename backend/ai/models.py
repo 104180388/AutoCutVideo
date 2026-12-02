@@ -41,9 +41,25 @@ class TranscriptOutput(BaseModel):
 class Topic(BaseModel):
     """Chủ đề con bên trong một Phần lớn."""
     title: str = Field(..., description="Tên chủ đề hiển thị (ví dụ: Vòng lặp for)")
-    slug: str = Field(..., description="Tên rút gọn không dấu dùng để đặt tên file (ví dụ: for)")
+    slug: str = Field(default="", description="Tên rút gọn không dấu dùng để đặt tên file (ví dụ: for)")
     start_id: str = Field(..., description="Mã câu bắt đầu (ví dụ: S0012)")
     end_id: str = Field(..., description="Mã câu kết thúc (ví dụ: S0142)")
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: str) -> str:
+        cleaned = str(v or "").strip()
+        if not cleaned:
+            raise ValueError("Tiêu đề chủ đề (title) không được để trống")
+        return cleaned
+
+    @field_validator("start_id", "end_id")
+    @classmethod
+    def validate_topic_sentence_ref(cls, v: str) -> str:
+        cleaned = str(v or "").strip()
+        if not cleaned or not any(ch.isdigit() for ch in cleaned):
+            raise ValueError(f"Mã câu tham chiếu trong Topic không hợp lệ: {v!r}")
+        return cleaned
 
 
 class Section(BaseModel):

@@ -1,6 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveEnvKey } from "@/lib/groqEnv";
 import { checkRateLimit, clientIpFor } from "@/lib/rateLimit";
+import {
+  buildChatSystemPrompt,
+  parseChatActionsResponse,
+  shouldRequireConfirmation,
+  type ChatVideoContext,
+} from "@/lib/chatActions";
+import {
+  classifyChatError,
+  extractGroqUsageMetrics,
+  sanitizeLogText,
+  writeChatLog,
+  type GroqUsageMetrics,
+} from "@/lib/chatLogger";
 
 export const dynamic = "force-dynamic";
 
@@ -25,18 +38,60 @@ interface ChatMessage {
 
 interface ChatRequestBody {
   messages: ChatMessage[];
-  model?: "groq" | "gemini" | "chatgpt" | "claude";
   apiKey?: string;
-  videoContext?: {
-    videoTitle?: string;
-    lesson?: string;
-    totalDuration?: number;
-    segments?: Array<{ id: string; topic: string; start: number; end: number }>;
-    transcript?: Array<{ id: string; text: string; start: number; end: number }>;
+  videoContext?: ChatVideoContext;
+}
+
+function formatTokensSummary(metrics: GroqUsageMetrics): string {
+  const parts = [
+    `prompt:${metrics.promptTokens ?? "?"}`,
+    `completion:${metrics.completionTokens ?? "?"}`,
+  ];
+  if (typeof metrics.reasoningTokens === "number") {
+    parts.push(`reasoning:${metrics.reasoningTokens}`);
+  }
+  parts.push(`total:${metrics.totalTokens ?? "?"}`);
+  return parts.join(",");
+}
+
+const NO_TOOL_CALL_REMINDER =
+  "\n\n[LƯU Ý KHẨN CẤP]: Hệ thống KHÔNG có bất kỳ tool/function native nào. TUYỆT ĐỐI không gọi tool. Hãy trả lời trực tiếp bằng văn bản tiếng Việt thuần và nếu cần thao tác timeline thì viết JSON trong block markdown ```autocut-actions.";
+
+async function callGroqChat(
+  groqKey: string,
+  groqModel: string,
+  systemPrompt: string,
+  recentMessages: ChatMessage[],
+  temperature: number
+): Promise<Response> {
+  const isGptOss = groqModel.toLowerCase().includes("gpt-oss");
+  const requestPayload: Record<string, unknown> = {
+    model: groqModel,
+    messages: [
+      { role: "system", content: systemPrompt },
+      ...recentMessages.map((m) => ({ role: m.role, content: m.content })),
+    ],
+    temperature,
+    max_tokens: isGptOss ? 2048 : 1024,
   };
+  if (isGptOss) {
+    requestPayload.reasoning_effort = "low";
+  }
+
+  return fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${groqKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(requestPayload),
+  });
 }
 
 export async function POST(req: NextRequest) {
+  const reqId = Math.random().toString(16).slice(2, 8);
+  const reqStartMs = Date.now();
+
   try {
     // F06 — route này dùng khoá Groq của máy chủ nên phải chặn trước khi đọc body:
     // đọc body trước là đã cho kẻ gọi tự do đốt băng thông và CPU.
@@ -47,7 +102,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = (await req.json()) as ChatRequestBody;
-    const { messages, model = "groq", apiKey: customKey, videoContext } = body;
+    const { messages, apiKey: customKey, videoContext } = body;
 
     if (!messages || messages.length === 0) {
       return NextResponse.json(
@@ -56,296 +111,205 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Xây dựng System Prompt kèm Video Context
-    let systemPrompt = `Bạn là Trợ lý AI AutoCut - trợ lý biên tập video, bóc băng giọng nói và quản lý timeline chuyên nghiệp.
-Nhiệm vụ của bạn:
-1. Giải đáp thắc mắc về nội dung video, hỗ trợ tóm tắt ý chính của từng phân đoạn.
-2. Hỗ trợ người dùng thao tác phân đoạn: đề xuất gộp các phân đoạn ngắn, gợi ý vị trí tách (cắt) phân đoạn hợp lý.
-3. Luôn trả lời bằng tiếng Việt thân thiện, rõ ràng, gãy gọn, tập trung vào video đang chỉnh sửa.`;
+    const rawRecent = messages.slice(-6);
+    const recentMessages = rawRecent.map((m, idx) => {
+      const isLast = idx === rawRecent.length - 1;
+      if (isLast || m.content.length <= 380) return m;
+      return { ...m, content: `${m.content.slice(0, 377)}...` };
+    });
+    const latestUserQuery =
+      [...recentMessages].reverse().find((m) => m.role === "user")?.content || "";
+    const systemPrompt = buildChatSystemPrompt(videoContext, latestUserQuery);
 
-    if (videoContext) {
-      systemPrompt += `\n\n[DỮ LIỆU VIDEO HIỆN TẠI]:
-- Tên video: ${videoContext.videoTitle || "Chưa đặt tên"}
-- Bài học: ${videoContext.lesson || "Mặc định"}
-- Tổng thời lượng: ${videoContext.totalDuration ? `${videoContext.totalDuration.toFixed(1)}s` : "Chưa xác định"}`;
+    writeChatLog(
+      "INFO",
+      `CHAT-REQ #${reqId}`,
+      `video="${sanitizeLogText(videoContext?.videoTitle || "unknown", 60)}" segments=${
+        videoContext?.segments?.length || 0
+      } transcript=${videoContext?.transcript?.length || 0} history=${
+        recentMessages.length
+      } query="${sanitizeLogText(latestUserQuery, 100)}"`
+    );
 
-      if (videoContext.segments && videoContext.segments.length > 0) {
-        systemPrompt += `\n- Danh sách ${videoContext.segments.length} phân đoạn hiện tại trên Timeline:`;
-        videoContext.segments.forEach((seg, idx) => {
-          systemPrompt += `\n  #${idx + 1} [${seg.start}s -> ${seg.end}s]: "${seg.topic}"`;
-        });
-      }
+    const groqKey =
+      customKey || resolveEnvKey(["GROQ_API_KEY", "WHISPER_API_KEY"]);
 
-      if (videoContext.transcript && videoContext.transcript.length > 0) {
-        systemPrompt += `\n- Bóc băng transcript (${videoContext.transcript.length} câu thoại tiêu biểu):`;
-        videoContext.transcript.slice(0, 15).forEach((sent) => {
-          systemPrompt += `\n  [${sent.start}s - ${sent.end}s] ${sent.text}`;
-        });
-        if (videoContext.transcript.length > 15) {
-          systemPrompt += `\n  ... và ${videoContext.transcript.length - 15} câu thoại khác.`;
-        }
-      }
-    }
-
-    // 1. GROQ (Meta Llama / OSS 120B / Qwen)
-    if (model === "groq") {
-      const groqKey =
-        customKey || resolveEnvKey(["GROQ_API_KEY", "WHISPER_API_KEY"]);
-
-      if (!groqKey) {
-        return NextResponse.json({
-          reply:
-            "⚠️ Chưa tìm thấy GROQ_API_KEY trong file .env hoặc cấu hình. Bạn hãy bổ sung GROQ_API_KEY vào .env để kích hoạt nhé!",
-          missingKey: true,
-          provider: "Groq",
-        });
-      }
-
-      const candidateModels = [
-        "openai/gpt-oss-120b",
-        "qwen/qwen3.8-27b",
-        "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
-      ];
-
-      for (const groqModel of candidateModels) {
-        try {
-          const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${groqKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              model: groqModel,
-              messages: [
-                { role: "system", content: systemPrompt },
-                ...messages.map((m) => ({ role: m.role, content: m.content })),
-              ],
-              temperature: 0.7,
-              max_tokens: 800,
-            }),
-          });
-
-          if (resp.ok) {
-            const data = await resp.json();
-            const reply = data.choices?.[0]?.message?.content?.trim();
-            if (reply) {
-              return NextResponse.json({
-                reply,
-                model: groqModel,
-                provider: "Groq",
-              });
-            }
-          }
-        } catch {
-          // Thử model tiếp theo
-        }
-      }
-
+    if (!groqKey) {
+      writeChatLog(
+        "ERROR",
+        `CHAT-API_KEY_ERROR #${reqId}`,
+        "Thieu GROQ_API_KEY va WHISPER_API_KEY trong .env"
+      );
       return NextResponse.json({
         reply:
-          "Hệ thống Groq tạm thời bận. Bạn có thể chọn mô hình khác như Gemini hoặc ChatGPT phía trên nhé!",
-        provider: "Groq",
+          "⚠️ Chưa tìm thấy GROQ_API_KEY trong file .env hoặc cấu hình. Bạn hãy bổ sung GROQ_API_KEY vào .env để kích hoạt Trợ lý AI nhé!",
+        missingKey: true,
+        provider: "Trợ lý AI",
       });
     }
 
-    // 2. GEMINI (Google Gemini)
-    if (model === "gemini") {
-      const geminiKey =
-        customKey || resolveEnvKey(["GEMINI_API_KEY", "LLM_API_KEY"]);
+    const candidateModels = [
+      "openai/gpt-oss-20b",
+      "openai/gpt-oss-120b",
+    ];
+    const failedAttempts: string[] = [];
 
-      if (!geminiKey) {
-        return NextResponse.json({
-          reply:
-            "⚠️ Chưa tìm thấy GEMINI_API_KEY trong file .env. Bạn hãy bổ sung GEMINI_API_KEY vào file .env nhé! Tạm thời bạn có thể chuyển qua mô hình Groq để tiếp tục trò chuyện.",
-          missingKey: true,
-          provider: "Gemini",
-        });
-      }
+    for (let i = 0; i < candidateModels.length; i++) {
+      const groqModel = candidateModels[i];
+      const hasNext = i < candidateModels.length - 1;
+      const attemptStartMs = Date.now();
 
-      const geminiModels = [
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-flash-latest",
-        "gemini-1.5-flash",
-      ];
+      try {
+        let resp = await callGroqChat(groqKey, groqModel, systemPrompt, recentMessages, 0.4);
+        let attemptLatencyMs = Date.now() - attemptStartMs;
 
-      // Gộp conversation messages thành dạng prompt phù hợp với Gemini REST API
-      const contents = [
-        {
-          role: "user",
-          parts: [{ text: `${systemPrompt}\n\n[Hãy bắt đầu hội thoại với thông tin trên]` }],
-        },
-        {
-          role: "model",
-          parts: [{ text: "Tôi đã hiểu thông tin video và sẵn sàng hỗ trợ bạn biên tập video AutoCut!" }],
-        },
-        ...messages.map((m) => ({
-          role: m.role === "assistant" ? "model" : "user",
-          parts: [{ text: m.content }],
-        })),
-      ];
+        if (!resp.ok) {
+          let errorBody = await resp.text().catch(() => "");
+          let errCode = classifyChatError({ status: resp.status, errorBody });
 
-      for (const gModel of geminiModels) {
-        try {
-          const resp = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${gModel}:generateContent?key=${geminiKey}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                contents,
-                generationConfig: {
-                  temperature: 0.7,
-                  maxOutputTokens: 800,
-                },
-              }),
+          if (errCode === "TOOL_USE_FAILED") {
+            writeChatLog(
+              "WARN",
+              `CHAT-TOOL_USE_FAILED #${reqId}`,
+              `model=${groqModel} http=${resp.status} latency=${attemptLatencyMs}ms retrying_plain_text=true detail="${sanitizeLogText(
+                errorBody,
+                140
+              )}"`
+            );
+            const retryStartMs = Date.now();
+            resp = await callGroqChat(
+              groqKey,
+              groqModel,
+              `${systemPrompt}${NO_TOOL_CALL_REMINDER}`,
+              recentMessages,
+              0.2
+            );
+            attemptLatencyMs = Date.now() - retryStartMs;
+            if (!resp.ok) {
+              errorBody = await resp.text().catch(() => "");
+              errCode = classifyChatError({ status: resp.status, errorBody });
             }
+          }
+
+          if (!resp.ok) {
+            failedAttempts.push(`${groqModel}:${errCode}(${resp.status})`);
+            writeChatLog(
+              "WARN",
+              `CHAT-${errCode} #${reqId}`,
+              `model=${groqModel} http=${resp.status} latency=${attemptLatencyMs}ms fallback_next=${hasNext} detail="${sanitizeLogText(
+                errorBody,
+                140
+              )}"`
+            );
+            continue;
+          }
+        }
+
+        const data = await resp.json();
+        const metrics = extractGroqUsageMetrics(data, resp.headers);
+        const reply = data.choices?.[0]?.message?.content?.trim();
+
+        if (!reply) {
+          failedAttempts.push(`${groqModel}:EMPTY_CONTENT(${metrics.finishReason})`);
+          writeChatLog(
+            "WARN",
+            `CHAT-EMPTY_CONTENT #${reqId}`,
+            `model=${groqModel} finish=${metrics.finishReason} latency=${attemptLatencyMs}ms tokens=${formatTokensSummary(
+              metrics
+            )} fallback_next=${hasNext}`
           );
-
-          if (resp.ok) {
-            const data = await resp.json();
-            const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-            if (reply) {
-              return NextResponse.json({
-                reply,
-                model: gModel,
-                provider: "Google Gemini",
-              });
-            }
-          }
-        } catch {
-          // Thử tiếp
+          continue;
         }
-      }
 
-      return NextResponse.json({
-        reply:
-          "Gemini API không phản hồi hoặc key không hợp lệ. Bạn hãy kiểm tra lại GEMINI_API_KEY trong file .env nhé!",
-        provider: "Gemini",
-      });
-    }
+        const parsed = parseChatActionsResponse(reply, videoContext?.segments || [], {
+          totalDuration: videoContext?.totalDuration,
+        });
+        const requiresConfirmation = shouldRequireConfirmation(
+          parsed.actions,
+          latestUserQuery,
+          parsed.llmRequestedConfirm
+        );
+        const isTruncated = metrics.truncated || parsed.hasUnclosedActionBlock;
 
-    // 3. CHATGPT (OpenAI)
-    if (model === "chatgpt") {
-      const openAiKey =
-        customKey || resolveEnvKey(["OPENAI_API_KEY", "LLM_API_KEY"]);
+        if (isTruncated) {
+          writeChatLog(
+            "WARN",
+            `CHAT-TRUNCATED #${reqId}`,
+            `model=${groqModel} finish=${metrics.finishReason} unclosed_action=${parsed.hasUnclosedActionBlock} tokens=${formatTokensSummary(
+              metrics
+            )} warning="Bi cat cut do cham max_tokens"`
+          );
+        }
 
-      if (!openAiKey || openAiKey === "your_llm_api_key_here") {
+        const totalLatencyMs = Date.now() - reqStartMs;
+        const actionTypes = parsed.actions.map((a) => a.type).join(",") || "none";
+        const rejectedSuffix =
+          parsed.rejectedReasons.length > 0
+            ? ` rejected_detail="${sanitizeLogText(parsed.rejectedReasons.join(" | "), 140)}"`
+            : "";
+
+        writeChatLog(
+          isTruncated || i > 0 ? "WARN" : "INFO",
+          `CHAT-DONE #${reqId}`,
+          `status=${isTruncated ? "TRUNCATED" : "OK"} model=${groqModel} fallback=${
+            i > 0
+          } finish=${metrics.finishReason} latency=${totalLatencyMs}ms tokens=${formatTokensSummary(
+            metrics
+          )} rem_req=${metrics.remainingRequests ?? "?"} rem_tok=${
+            metrics.remainingTokens ?? "?"
+          } actions=${parsed.actions.length}(${actionTypes}) confirm=${requiresConfirmation} seek=${
+            parsed.seekActions.length
+          } rejected=${parsed.rejectedReasons.length}${rejectedSuffix}`
+        );
+
         return NextResponse.json({
-          reply:
-            "⚠️ Chưa cấu hình OPENAI_API_KEY cho ChatGPT trong file .env. Bạn hãy thêm OPENAI_API_KEY=sk-... vào .env hoặc chọn mô hình Groq / Gemini đã sẵn sàng key nhé!",
-          missingKey: true,
-          provider: "ChatGPT (OpenAI)",
+          reply: parsed.cleanReply || reply,
+          actions: parsed.actions,
+          requiresConfirmation,
+          seekActions: parsed.seekActions,
+          rejectedReasons: parsed.rejectedReasons,
+          model: groqModel,
+          provider: "Trợ lý AI",
         });
-      }
-
-      try {
-        const resp = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${openAiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model: "gpt-4o-mini",
-            messages: [
-              { role: "system", content: systemPrompt },
-              ...messages.map((m) => ({ role: m.role, content: m.content })),
-            ],
-            temperature: 0.7,
-            max_tokens: 800,
-          }),
-        });
-
-        if (resp.ok) {
-          const data = await resp.json();
-          const reply = data.choices?.[0]?.message?.content?.trim();
-          if (reply) {
-            return NextResponse.json({
-              reply,
-              model: "gpt-4o-mini",
-              provider: "OpenAI ChatGPT",
-            });
-          }
-        } else {
-          const errData = await resp.json().catch(() => ({}));
-          return NextResponse.json({
-            reply: `Lỗi kết nối OpenAI: ${errData.error?.message || "Kiểm tra lại key"}`,
-            provider: "ChatGPT",
-          });
-        }
       } catch (err: unknown) {
-        return NextResponse.json({
-          reply: `Không thể kết nối máy chủ OpenAI: ${err instanceof Error ? err.message : "Network error"}`,
-          provider: "ChatGPT",
-        });
+        const attemptLatencyMs = Date.now() - attemptStartMs;
+        const errCode = classifyChatError({ error: err });
+        const errMsg = err instanceof Error ? err.message : String(err);
+        failedAttempts.push(`${groqModel}:${errCode}`);
+        writeChatLog(
+          "WARN",
+          `CHAT-${errCode} #${reqId}`,
+          `model=${groqModel} latency=${attemptLatencyMs}ms fallback_next=${hasNext} detail="${sanitizeLogText(
+            errMsg,
+            140
+          )}"`
+        );
       }
     }
 
-    // 4. CLAUDE AI (Anthropic)
-    if (model === "claude") {
-      const claudeKey =
-        customKey || resolveEnvKey(["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"]);
-
-      if (!claudeKey) {
-        return NextResponse.json({
-          reply:
-            "⚠️ Chưa cấu hình ANTHROPIC_API_KEY cho Claude AI trong file .env. Bạn có thể bổ sung ANTHROPIC_API_KEY=sk-ant-... vào .env sau nhé! Tạm thời bạn có thể chuyển qua Groq để chat ngay.",
-          missingKey: true,
-          provider: "Claude AI",
-        });
-      }
-
-      try {
-        const resp = await fetch("https://api.anthropic.com/v1/messages", {
-          method: "POST",
-          headers: {
-            "x-api-key": claudeKey,
-            "anthropic-version": "2023-06-01",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model: "claude-3-5-sonnet-20241022",
-            system: systemPrompt,
-            messages: messages.map((m) => ({
-              role: m.role === "assistant" ? "assistant" : "user",
-              content: m.content,
-            })),
-            max_tokens: 800,
-          }),
-        });
-
-        if (resp.ok) {
-          const data = await resp.json();
-          const reply = data.content?.[0]?.text?.trim();
-          if (reply) {
-            return NextResponse.json({
-              reply,
-              model: "claude-3-5-sonnet",
-              provider: "Anthropic Claude AI",
-            });
-          }
-        }
-      } catch (err: unknown) {
-        return NextResponse.json({
-          reply: `Không thể kết nối Anthropic Claude: ${err instanceof Error ? err.message : "Network error"}`,
-          provider: "Claude AI",
-        });
-      }
-    }
+    writeChatLog(
+      "ERROR",
+      `CHAT-FAILED #${reqId}`,
+      `all_models_failed latency=${Date.now() - reqStartMs}ms attempts="${failedAttempts.join(
+        " -> "
+      )}"`
+    );
 
     return NextResponse.json({
-      reply: "Mô hình AI được chọn chưa được hỗ trợ.",
-      provider: model,
+      reply:
+        "Hệ thống Trợ lý AI tạm thời bận. Bạn vui lòng thử lại sau ít phút nhé!",
+      provider: "Trợ lý AI",
     });
   } catch (error: unknown) {
-    console.error("Chat API error:", error);
+    const errMsg = error instanceof Error ? error.message : String(error);
+    writeChatLog(
+      "ERROR",
+      `CHAT-FATAL #${reqId}`,
+      `latency=${Date.now() - reqStartMs}ms detail="${sanitizeLogText(errMsg, 160)}"`
+    );
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Đã có lỗi xảy ra trong quá trình gọi AI" },
       { status: 500 }
     );
   }
 }
-
