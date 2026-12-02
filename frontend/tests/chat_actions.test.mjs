@@ -3,11 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  TIMELINE_ACTIONS_TOOL,
   applyChatActions,
   buildChatSystemPrompt,
   classifyConfirmationIntent,
   describeChatAction,
   parseChatActionsResponse,
+  parseGroqChatMessage,
   selectRelevantTranscript,
   shouldRequireConfirmation,
 } from "../src/lib/chatActions.ts";
@@ -156,6 +158,219 @@ describe("parseChatActionsResponse", () => {
     assert.equal(parsed.cleanReply, "Mình đề xuất gộp phân đoạn #2 và #3.");
     assert.deepEqual(parsed.actions, []);
     assert.equal(parsed.hasUnclosedActionBlock, true);
+  });
+
+  it("parseGroqChatMessage extracts native timeline_actions tool_calls cleanly and never leaks raw JSON to user", () => {
+    const segments = makeSegments();
+    assert.equal(TIMELINE_ACTIONS_TOOL.function.name, "timeline_actions");
+
+    // 1. Standard native tool call with null content (typical Groq gpt-oss-20b output)
+    const nativeToolMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_1",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Dời mốc kết thúc phân đoạn #2 về 01:07 để chuyển 3 giây cuối sang đầu phân đoạn #3.",
+              confirm: false,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 2, edge: "end", deltaSeconds: -3, syncNeighbor: true },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+
+    const parsedNative = parseGroqChatMessage(nativeToolMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedNative.actions.length, 1);
+    assert.equal(parsedNative.actions[0].type, "adjust_boundary");
+    assert.equal(parsedNative.llmRequestedConfirm, false);
+    assert.match(parsedNative.cleanReply, /Dời mốc kết thúc phân đoạn #2/);
+    assert.equal(parsedNative.cleanReply.includes("autocut-actions"), false);
+    assert.equal(parsedNative.cleanReply.includes('"adjust_boundary"'), false);
+
+    // 2. Model returned ONLY a raw ```autocut-actions``` block with zero prose:
+    // cleanReply MUST synthesize a concise Vietnamese fallback, NEVER returning the raw JSON block!
+    const jsonOnlyMsg = {
+      content:
+        '```autocut-actions\n[{"type":"adjust_boundary","segmentIndex":2,"edge":"end","newTime":67,"syncNeighbor":true,"confirm":false}]\n```',
+    };
+    const parsedJsonOnly = parseGroqChatMessage(jsonOnlyMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedJsonOnly.actions.length, 1);
+    assert.equal(parsedJsonOnly.cleanReply.includes("autocut-actions"), false);
+    assert.equal(parsedJsonOnly.cleanReply.includes("adjust_boundary"), false);
+    assert.ok(parsedJsonOnly.cleanReply.length > 10, "Must provide a concise Vietnamese summary instead of empty/raw JSON");
+
+    // 3. Model truncated an unclosed ```json action block or dumped bare action JSON:
+    // cleanReply must NEVER leak raw JSON syntax to the user.
+    const unclosedJsonMsg = {
+      content:
+        'Dời mốc phân đoạn #2 nhé.\n```json\n[{"type":"adjust_boundary","segmentIndex":2,"edge":"end"',
+    };
+    const parsedUnclosed = parseGroqChatMessage(unclosedJsonMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedUnclosed.cleanReply, "Dời mốc phân đoạn #2 nhé.");
+    assert.equal(parsedUnclosed.cleanReply.includes("adjust_boundary"), false);
+
+    const bareJsonMsg = {
+      content: '[{"type":"merge_segments","fromIndex":1,"toIndex":2}]',
+    };
+    const parsedBare = parseGroqChatMessage(bareJsonMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedBare.cleanReply, "");
+  });
+
+  it("reconciles inverted adjust_boundary sign for Vietnamese start/end transfer commands", () => {
+    const segments = [
+      { id: "s1", topic: "Đoạn 1", start: 0, end: 85.2 },
+      { id: "s2", topic: "Đoạn 2", start: 85.2, end: 160.4 },
+      { id: "s3", topic: "Đoạn 3", start: 160.4, end: 251.5 },
+      { id: "s4", topic: "Đoạn 4", start: 251.5, end: 351.2 },
+      { id: "s5", topic: "Đoạn 5", start: 351.2, end: 442.6 },
+    ];
+
+    // Case 1: "cắt 1 giây đầu phân đoạn 5 ghép vào cuối phân đoạn 4"
+    // LLM mistakenly passes deltaSeconds: -1 on #5.start -> must be corrected to +1 so #5.start & #4.end move 351.2 -> 352.2
+    const invertedStartMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_inv_1",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Cắt 1 giây đầu phân đoạn 5 và dời vào cuối phân đoạn 4.",
+              confirm: false,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 5, edge: "start", deltaSeconds: -1, syncNeighbor: false },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const res1 = parseGroqChatMessage(invertedStartMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "cắt 1 giây đầu phân đoạn 5 ghép vào cuối phân đoạn 4",
+    });
+    assert.equal(res1.actions.length, 1);
+    assert.equal(res1.actions[0].type, "adjust_boundary");
+    if (res1.actions[0].type === "adjust_boundary") {
+      assert.equal(res1.actions[0].deltaSeconds, 1);
+      assert.equal(res1.actions[0].syncNeighbor, true);
+    }
+    const applied1 = applyChatActions(
+      segments.map((s, i) => ({
+        ...s,
+        section_no: 1,
+        section: "01_test",
+        topic_no: i + 1,
+        slug: s.id,
+        start_id: "S1",
+        end_id: "S2",
+        parts: [{ part: 1, start: s.start, end: s.end, file: `${s.id}.mp4` }],
+      })),
+      res1.actions,
+      { totalDuration: 442.6 }
+    );
+    assert.equal(applied1.ok, true);
+    if (applied1.ok) {
+      assert.equal(applied1.segments[3].end, 352.2);
+      assert.equal(applied1.segments[4].start, 352.2);
+    }
+
+    // Case 2: Vietnamese number word "một" + wrong absolute newTime (350.2 instead of 352.2)
+    const invertedWordMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_inv_2",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Lùi mốc bắt đầu phân đoạn 5 xuống 05:50.",
+              confirm: false,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 5, edge: "start", newTime: 350.2, syncNeighbor: true },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const res2 = parseGroqChatMessage(invertedWordMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "cắt một giây đầu phân đoạn 5 rồi ghép phần bị cắt đấy vào cuối phân đoạn 4",
+    });
+    assert.equal(res2.actions.length, 1);
+    if (res2.actions[0].type === "adjust_boundary") {
+      assert.equal(res2.actions[0].deltaSeconds, 1);
+      assert.equal(res2.actions[0].newTime, undefined);
+    }
+    assert.match(res2.cleanReply, /05:52/, "Corrected reply must reflect the real target timestamp 05:52");
+
+    // Case 3: Reverse direction — "cắt 2 giây cuối phân đoạn 4 ghép vào đầu phân đoạn 5"
+    // LLM mistakenly passes deltaSeconds: +2 on #4.end -> must be corrected to -2 (351.2 -> 349.2)
+    const invertedEndMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_inv_3",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Cắt 2 giây cuối phân đoạn 4 ghép vào đầu phân đoạn 5.",
+              confirm: false,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 4, edge: "end", deltaSeconds: 2, syncNeighbor: true },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const res3 = parseGroqChatMessage(invertedEndMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "cắt 2 giây cuối phân đoạn 4 ghép vào đầu phân đoạn 5",
+    });
+    assert.equal(res3.actions.length, 1);
+    if (res3.actions[0].type === "adjust_boundary") {
+      assert.equal(res3.actions[0].deltaSeconds, -2);
+    }
+
+    // Case 4: Already correct action is preserved untouched (no false positive)
+    const alreadyCorrectMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_ok_4",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Dời ranh giới giữa đoạn 4 và 5 sang phải 1 giây (05:51 → 05:52).",
+              confirm: false,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 5, edge: "start", deltaSeconds: 1, syncNeighbor: true },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const res4 = parseGroqChatMessage(alreadyCorrectMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "cắt 1 giây đầu phân đoạn 5 ghép vào cuối phân đoạn 4",
+    });
+    assert.equal(res4.cleanReply, "Dời ranh giới giữa đoạn 4 và 5 sang phải 1 giây (05:51 → 05:52).");
+    if (res4.actions[0].type === "adjust_boundary") {
+      assert.equal(res4.actions[0].deltaSeconds, 1);
+    }
   });
 
   it("rejects non-adjacent merge, deleted-gap merge, and cross-video merge with clear Vietnamese reasons", () => {
@@ -372,61 +587,54 @@ describe("applyChatActions", () => {
     assert.equal(directRes.segments[2].start, 68);
   });
 
-  it("shouldRequireConfirmation auto-applies clear safe commands but requires confirmation for delete, advice, ambiguity, or multi-actions", () => {
+  it("shouldRequireConfirmation ALWAYS requires confirmation for any segment-editing action, never auto-applying", () => {
+    // Updated spec per user request: ALL segment-editing requests (merge, split, adjust_boundary, rename, delete)
+    // MUST require explicit user confirmation before modifying segments on the timeline.
     const segments = makeSegments();
-    const adjustAction = parseChatActionsResponse(
-      'OK\n```autocut-actions\n[{"type":"adjust_boundary","segmentIndex":3,"edge":"start","newTime":68,"confirm":false}]\n```',
-      segments,
-      { totalDuration: 160 }
-    );
-    assert.equal(adjustAction.llmRequestedConfirm, false);
-    assert.equal(
-      shouldRequireConfirmation(adjustAction.actions, "chỉnh phân đoạn 3 bắt đầu từ 1p08", adjustAction.llmRequestedConfirm),
-      false,
-      "Direct clear adjust_boundary command should auto-apply"
-    );
 
-    // Advisory / suggestion query must ALWAYS require confirmation even if LLM says confirm:false
-    assert.equal(
-      shouldRequireConfirmation(adjustAction.actions, "gợi ý xem nên chỉnh đoạn 3 thế nào?", false),
-      true
-    );
+    // No mutating actions (Q&A / seek-only) -> does not require confirmation
+    assert.equal(shouldRequireConfirmation([], "tóm tắt video giúp tôi", false), false);
 
-    // LLM explicitly flagging ambiguity (confirm: true) must ALWAYS require confirmation
-    const ambiguous = parseChatActionsResponse(
-      'Đề xuất\n```autocut-actions\n[{"type":"adjust_boundary","segmentIndex":1,"edge":"end","deltaSeconds":-1,"confirm":true}]\n```',
-      segments,
-      { totalDuration: 160 }
-    );
-    assert.equal(ambiguous.llmRequestedConfirm, true);
-    assert.equal(
-      shouldRequireConfirmation(ambiguous.actions, "lùi 1 giây cho đoạn 1", ambiguous.llmRequestedConfirm),
-      true
-    );
-
-    // Destructive delete_segment must ALWAYS require confirmation regardless of wording
-    const delAction = parseChatActionsResponse(
-      'Xóa\n```autocut-actions\n[{"type":"delete_segment","segmentIndex":4,"confirm":false}]\n```',
-      segments,
-      { totalDuration: 160 }
-    );
-    assert.equal(
-      shouldRequireConfirmation(delAction.actions, "xóa phân đoạn 4 ngay", delAction.llmRequestedConfirm),
-      true
-    );
-
-    // Multi-action batch (>1 action) must ALWAYS require confirmation
-    const multiActions = [
-      ...adjustAction.actions,
-      ...parseChatActionsResponse(
-        'Đổi tên\n```autocut-actions\n[{"type":"rename_segment","segmentIndex":1,"newTopic":"Mới"}]\n```',
-        segments
-      ).actions,
+    // Every single mutating action type MUST return true even if LLM sets confirm:false
+    const cases = [
+      {
+        label: "adjust_boundary",
+        query: "chỉnh phân đoạn 3 bắt đầu từ 1p08",
+        json: '[{"type":"adjust_boundary","segmentIndex":3,"edge":"start","newTime":68,"confirm":false}]',
+      },
+      {
+        label: "merge_segments",
+        query: "gộp phân đoạn 1 và 2",
+        json: '[{"type":"merge_segments","fromIndex":1,"toIndex":2,"newTopic":"Mở đầu và cài đặt","confirm":false}]',
+      },
+      {
+        label: "split_segment",
+        query: "tách phân đoạn 2 tại 00:50",
+        json: '[{"type":"split_segment","segmentIndex":2,"splitTime":50,"confirm":false}]',
+      },
+      {
+        label: "rename_segment",
+        query: "đổi tên đoạn 1 thành Giới thiệu",
+        json: '[{"type":"rename_segment","segmentIndex":1,"newTopic":"Giới thiệu","confirm":false}]',
+      },
+      {
+        label: "delete_segment",
+        query: "xóa phân đoạn 4 ngay",
+        json: '[{"type":"delete_segment","segmentIndex":4,"confirm":false}]',
+      },
     ];
-    assert.equal(
-      shouldRequireConfirmation(multiActions, "chỉnh đoạn 3 và đổi tên đoạn 1", false),
-      true
-    );
+
+    for (const c of cases) {
+      const parsed = parseChatActionsResponse(`Đề xuất\n\`\`\`autocut-actions\n${c.json}\n\`\`\``, segments, {
+        totalDuration: 160,
+      });
+      assert.equal(parsed.actions.length, 1, `Expected 1 action for ${c.label}`);
+      assert.equal(
+        shouldRequireConfirmation(parsed.actions, c.query, parsed.llmRequestedConfirm),
+        true,
+        `${c.label} MUST require user confirmation before editing timeline`
+      );
+    }
   });
 
   it("rename_segment updates topic, slug, and parts file; delete_segment prevents deleting the last segment", () => {
@@ -517,7 +725,9 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     );
   });
 
-  it("buildChatSystemPrompt includes propose-before-confirm instructions, segments, and autocut-actions contract", () => {
+  it("buildChatSystemPrompt instructs native timeline_actions tool, concise solution summary, and forbids leaking raw JSON", () => {
+    // Updated spec: migrated from markdown ```autocut-actions``` prompting to native Groq/OpenAI `timeline_actions` tool
+    // to eliminate HTTP 400 tool_use_failed on openai/gpt-oss-20b and guarantee raw JSON is never shown to users.
     const prompt = buildChatSystemPrompt(
       {
         videoTitle: "Bai01.mp4",
@@ -531,15 +741,15 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
       "Gộp phân đoạn 2 và 3"
     );
 
-    assert.match(prompt, /autocut-actions/);
+    assert.match(prompt, /timeline_actions/);
     assert.match(prompt, /xác nhận/i);
     assert.match(prompt, /hướng giải quyết/i);
-    assert.match(prompt, /NGAY TRONG/i);
-    assert.match(prompt, /KHÔNG gọi.*tool|function calling/i);
+    assert.match(prompt, /KHÔNG BAO GIỜ.*JSON|autocut-actions/i);
     assert.match(prompt, /#2 \[30\.0s -> 70\.0s\]/);
     assert.match(prompt, /Playhead hiện tại: 45\.0s/);
-    assert.match(prompt, /"confirm"/);
     assert.match(prompt, /ĐẶT TÊN KHI GỘP/i);
+    assert.match(prompt, /deltaSeconds:\s*\+?1/i);
+    assert.match(prompt, /deltaSeconds:\s*-3/i);
   });
 
   it("buildChatSystemPrompt uses a compact transcript budget for direct timeline edit commands to stay under Groq TPM", () => {
@@ -571,9 +781,13 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     const pageSrc = fs.readFileSync(path.join(FRONTEND_ROOT, "src/app/page.tsx"), "utf-8");
 
     assert.match(routeSrc, /buildChatSystemPrompt/);
-    assert.match(routeSrc, /parseChatActionsResponse/);
+    assert.match(routeSrc, /parseGroqChatMessage/);
+    assert.match(routeSrc, /userQuery:\s*latestUserQuery/);
+    assert.match(routeSrc, /TIMELINE_ACTIONS_TOOL/);
+    assert.match(routeSrc, /tool_choice:\s*"auto"/);
     assert.match(routeSrc, /shouldRequireConfirmation/);
     assert.match(routeSrc, /messages\.slice\(-6\)/);
+    assert.doesNotMatch(routeSrc, /parsed\.cleanReply \|\| reply/);
     assert.doesNotMatch(routeSrc, /transcript\.slice\(0,\s*15\)/);
     assert.doesNotMatch(routeSrc, /generativelanguage\.googleapis\.com|api\.openai\.com|api\.anthropic\.com/);
 
@@ -582,7 +796,8 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     assert.match(panelSrc, /applyChatActions/);
     assert.match(panelSrc, /classifyConfirmationIntent/);
     assert.match(panelSrc, /Xác nhận thực hiện/);
-    assert.match(panelSrc, /requiresConfirmation/);
+    // Updated spec: frontend must never auto-apply proposed segment edits before explicit user confirmation
+    assert.doesNotMatch(panelSrc, /if\s*\(\s*proposedActions\.length\s*>\s*0\s*&&\s*!requiresConfirmation\s*\)/);
 
     assert.match(pageSrc, /onApplySegments=\{handleApplyChatSegments\}/);
     assert.match(pageSrc, /onUndo=\{handleUndo\}/);

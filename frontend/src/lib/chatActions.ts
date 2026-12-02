@@ -6,6 +6,105 @@ export const MIN_SEGMENT_DURATION_SEC = 1.0;
 const CONTIGUOUS_GAP_TOLERANCE_SEC = 0.4;
 const ACTION_BLOCK_REGEX = /```autocut-actions\s*([\s\S]*?)```/gi;
 const UNCLOSED_ACTION_BLOCK_REGEX = /```autocut-actions[\s\S]*$/i;
+const LEAKED_JSON_FENCE_REGEX = /```(?:json)?\s*([\s\S]*?)```/gi;
+const UNCLOSED_JSON_FENCE_REGEX = /```(?:json)?\s*([\s\S]*)$/i;
+const TIMELINE_ACTION_JSON_MARKER =
+  /"type"\s*:\s*"(?:merge_segments|adjust_boundary|split_segment|rename_segment|delete_segment|seek)"/;
+
+/**
+ * Native OpenAI/Groq tool schema cho thao tác timeline.
+ * Dùng native tool calling giúp `openai/gpt-oss-20b` không bị HTTP 400 `tool_use_failed`
+ * và tách biệt hoàn toàn dữ liệu JSON khỏi câu trả lời hiển thị cho người dùng.
+ */
+export const TIMELINE_ACTIONS_TOOL = {
+  type: "function",
+  function: {
+    name: "timeline_actions",
+    description:
+      "Thực hiện hoặc đề xuất thao tác chỉnh sửa phân đoạn trên timeline video (gộp, tách, dời mốc start/end, đổi tên, xóa, hoặc gợi ý mốc thời gian). Chỉ gọi khi người dùng muốn thao tác timeline hoặc nghe thử mốc thời gian.",
+    parameters: {
+      type: "object",
+      properties: {
+        summary: {
+          type: "string",
+          description:
+            "Hướng giải quyết ngắn gọn 1–2 câu bằng tiếng Việt (nêu rõ sẽ làm gì và kết quả chính, TUYỆT ĐỐI không chứa JSON hay code) và LUÔN kết thúc bằng câu hỏi xác nhận ngắn trước khi chỉnh sửa phân đoạn (không nói 'đã thực hiện xong').",
+        },
+        confirm: {
+          type: "boolean",
+          description:
+            "Luôn đặt true với mọi thao tác chỉnh sửa phân đoạn (merge_segments, adjust_boundary, split_segment, rename_segment, delete_segment) để người dùng xác nhận trước khi áp dụng; chỉ đặt false nếu chỉ có seek.",
+        },
+        actions: {
+          type: "array",
+          description: "Danh sách thao tác timeline (chỉ số phân đoạn 1-based #1..#N).",
+          items: {
+            type: "object",
+            properties: {
+              type: {
+                type: "string",
+                enum: [
+                  "merge_segments",
+                  "adjust_boundary",
+                  "split_segment",
+                  "rename_segment",
+                  "delete_segment",
+                  "seek",
+                ],
+              },
+              fromIndex: { type: "integer", description: "merge_segments: đoạn đầu (1-based)" },
+              toIndex: { type: "integer", description: "merge_segments: đoạn cuối (1-based)" },
+              segmentIndex: {
+                type: "integer",
+                description: "adjust_boundary / split_segment / rename_segment / delete_segment (1-based)",
+              },
+              edge: { type: "string", enum: ["start", "end"], description: "adjust_boundary: biên cần chỉnh" },
+              deltaSeconds: {
+                type: "number",
+                description:
+                  "adjust_boundary: độ dời mốc trên trục thời gian (DƯƠNG = sang phải/tăng giây, ÂM = sang trái/giảm giây). Cắt X giây ĐẦU đoạn B ghép vào cuối B-1 => edge:'start', deltaSeconds:+X (tăng mốc bắt đầu B). Cắt X giây CUỐI đoạn A ghép vào đầu A+1 => edge:'end', deltaSeconds:-X (giảm mốc kết thúc A).",
+              },
+              newTime: {
+                type: "number",
+                description: "adjust_boundary: mốc giây tuyệt đối (vd 5p52 = 352.0)",
+              },
+              syncNeighbor: {
+                type: "boolean",
+                description: "adjust_boundary: mặc định true để tự đồng bộ đoạn liền kề",
+              },
+              splitTime: { type: "number", description: "split_segment: mốc giây tách" },
+              firstTopic: { type: "string", description: "split_segment: tiêu đề phần 1" },
+              secondTopic: { type: "string", description: "split_segment: tiêu đề phần 2" },
+              newTopic: {
+                type: "string",
+                description:
+                  "merge_segments (bắt buộc tiêu đề tiếng Việt tự nhiên 4–10 từ khái quát cả 2 đoạn) hoặc rename_segment",
+              },
+              time: { type: "number", description: "seek: mốc giây cần tua tới" },
+              label: { type: "string", description: "seek: nhãn nút mốc thời gian" },
+            },
+            required: ["type"],
+          },
+        },
+      },
+      required: ["summary", "confirm", "actions"],
+    },
+  },
+} as const;
+
+export interface GroqToolCall {
+  id?: string;
+  type?: string;
+  function?: {
+    name?: string;
+    arguments?: string;
+  };
+}
+
+export interface GroqAssistantMessage {
+  content?: string | null;
+  tool_calls?: GroqToolCall[] | null;
+}
 
 export interface ChatSegmentContext {
   id: string;
@@ -97,6 +196,7 @@ export interface ParsedChatActionsResult {
 export interface ChatActionValidationOptions {
   totalDuration?: number;
   joinedVideos?: JoinedVideoClip[];
+  userQuery?: string;
 }
 
 export interface ApplyChatActionsOptions extends ChatActionValidationOptions {
@@ -496,12 +596,155 @@ function resolveSegmentByRaw(
   return undefined;
 }
 
+const VIETNAMESE_SMALL_NUMBERS: Record<string, number> = {
+  mot: 1,
+  hai: 2,
+  ba: 3,
+  bon: 4,
+  nam: 5,
+  sau: 6,
+  bay: 7,
+  tam: 8,
+  chin: 9,
+  muoi: 10,
+};
+
+function parseDurationToken(token: string): number | undefined {
+  const cleaned = token.trim().replace(",", ".");
+  if (cleaned in VIETNAMESE_SMALL_NUMBERS) return VIETNAMESE_SMALL_NUMBERS[cleaned];
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+interface ExplicitBoundaryCutIntent {
+  segmentIndex: number;
+  edge: "start" | "end";
+  expectedSign: 1 | -1;
+  amount: number;
+  wantsNeighborTransfer: boolean;
+}
+
+function extractExplicitBoundaryCutIntent(
+  userQuery: string | undefined,
+  segmentCount: number
+): ExplicitBoundaryCutIntent | undefined {
+  if (!userQuery) return undefined;
+  const norm = normalizeForSearch(userQuery);
+  const matches: Array<{ segmentIndex: number; edgeWord: "dau" | "cuoi"; amount: number }> = [];
+
+  const cutFirstRegex =
+    /\b(?:cat|bot|bo|lay|chuyen|tach)\s+(?:bo\s+|di\s+)?(\d+(?:[.,]\d+)?|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s*(?:giay|s\b)\s*(?:o\s+|tai\s+)?(dau|cuoi)\s+(?:cua\s+)?(?:phan\s+doan|doan|segment|#)\s*(?:thu\s+|so\s+)?(\d+)\b/g;
+  let m: RegExpExecArray | null = cutFirstRegex.exec(norm);
+  while (m !== null) {
+    const amount = parseDurationToken(m[1]);
+    const segNum = Number(m[3]);
+    if (amount && Number.isInteger(segNum) && segNum >= 1 && segNum <= segmentCount) {
+      matches.push({ segmentIndex: segNum, edgeWord: m[2] as "dau" | "cuoi", amount });
+    }
+    m = cutFirstRegex.exec(norm);
+  }
+
+  const segFirstRegex =
+    /\b(?:phan\s+doan|doan|segment|#)\s*(?:thu\s+|so\s+)?(\d+)\s+(?:cat|bot|bo|lay|chuyen)\s+(?:bo\s+|di\s+)?(\d+(?:[.,]\d+)?|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s*(?:giay|s\b)\s*(?:o\s+|tai\s+)?(dau|cuoi)\b/g;
+  m = segFirstRegex.exec(norm);
+  while (m !== null) {
+    const segNum = Number(m[1]);
+    const amount = parseDurationToken(m[2]);
+    if (amount && Number.isInteger(segNum) && segNum >= 1 && segNum <= segmentCount) {
+      matches.push({ segmentIndex: segNum, edgeWord: m[3] as "dau" | "cuoi", amount });
+    }
+    m = segFirstRegex.exec(norm);
+  }
+
+  if (matches.length !== 1) return undefined;
+  const only = matches[0];
+  const wantsNeighborTransfer =
+    /(?:ghep|noi|cho)\s+.*(?:vao|sang)|(?:chuyen|dua)\s+.*(?:vao|sang)/.test(norm);
+
+  return {
+    segmentIndex: only.segmentIndex,
+    edge: only.edgeWord === "dau" ? "start" : "end",
+    // Cắt X giây ĐẦU đoạn B => mốc start B phải TĂNG (+X); cắt X giây CUỐI đoạn A => mốc end A phải GIẢM (-X)
+    expectedSign: only.edgeWord === "dau" ? 1 : -1,
+    amount: only.amount,
+    wantsNeighborTransfer,
+  };
+}
+
+function reconcileAdjustBoundaryFromUserQuery(
+  action: AdjustBoundaryAction,
+  segments: ChatSegmentContext[],
+  options: ChatActionValidationOptions
+): { action: AdjustBoundaryAction; signCorrected: boolean } {
+  const intent = extractExplicitBoundaryCutIntent(options.userQuery, segments.length);
+  if (!intent) return { action, signCorrected: false };
+
+  const joinedVideos = options.joinedVideos || [];
+  const sameEdge = action.segmentIndex === intent.segmentIndex && action.edge === intent.edge;
+  const neighborEdge =
+    (intent.edge === "start" &&
+      intent.segmentIndex > 1 &&
+      action.segmentIndex === intent.segmentIndex - 1 &&
+      action.edge === "end" &&
+      isContiguousSameVideo(
+        segments[intent.segmentIndex - 2],
+        segments[intent.segmentIndex - 1],
+        joinedVideos
+      )) ||
+    (intent.edge === "end" &&
+      intent.segmentIndex < segments.length &&
+      action.segmentIndex === intent.segmentIndex + 1 &&
+      action.edge === "start" &&
+      isContiguousSameVideo(
+        segments[intent.segmentIndex - 1],
+        segments[intent.segmentIndex],
+        joinedVideos
+      ));
+
+  if (!sameEdge && !neighborEdge) {
+    return { action, signCorrected: false };
+  }
+
+  const seg = segments[action.segmentIndex - 1];
+  if (!seg) return { action, signCorrected: false };
+  const currentEdge = action.edge === "start" ? seg.start : seg.end;
+  const targetTime = resolveAdjustTargetTime(action, seg);
+  if (targetTime === undefined) return { action, signCorrected: false };
+
+  const actualDelta = round1(targetTime - currentEdge);
+  const isWrongSign =
+    (intent.expectedSign > 0 && actualDelta < 0) ||
+    (intent.expectedSign < 0 && actualDelta > 0);
+  const nextSyncNeighbor = intent.wantsNeighborTransfer ? true : action.syncNeighbor;
+
+  if (!isWrongSign && nextSyncNeighbor === action.syncNeighbor) {
+    return { action, signCorrected: false };
+  }
+
+  if (isWrongSign) {
+    return {
+      action: {
+        ...action,
+        deltaSeconds: round1(intent.expectedSign * intent.amount),
+        newTime: undefined,
+        syncNeighbor: nextSyncNeighbor,
+      },
+      signCorrected: true,
+    };
+  }
+
+  return {
+    action: { ...action, syncNeighbor: nextSyncNeighbor },
+    signCorrected: false,
+  };
+}
+
 function normalizeRawAction(
   raw: unknown,
   segments: ChatSegmentContext[],
   options: ChatActionValidationOptions
 ):
-  | { kind: "action"; action: ChatTimelineAction }
+  | { kind: "action"; action: ChatTimelineAction; signCorrected?: boolean }
   | { kind: "seek"; action: SeekAction }
   | { kind: "rejected"; reason: string }
   | null {
@@ -577,7 +820,7 @@ function normalizeRawAction(
       const deltaSeconds = toFiniteNumber(raw.deltaSeconds);
       const newTime = toFiniteNumber(raw.newTime);
       const syncNeighbor = raw.syncNeighbor !== false;
-      const action: AdjustBoundaryAction = {
+      const rawAction: AdjustBoundaryAction = {
         type: "adjust_boundary",
         segmentId: target.segment.id,
         segmentIndex: target.oneBasedIndex,
@@ -586,8 +829,11 @@ function normalizeRawAction(
         newTime,
         syncNeighbor,
       };
-      const check = validateChatAction(action, segments, options);
-      return check.ok ? { kind: "action", action } : { kind: "rejected", reason: check.reason };
+      const reconciled = reconcileAdjustBoundaryFromUserQuery(rawAction, segments, options);
+      const check = validateChatAction(reconciled.action, segments, options);
+      return check.ok
+        ? { kind: "action", action: reconciled.action, signCorrected: reconciled.signCorrected }
+        : { kind: "rejected", reason: check.reason };
     }
 
     case "split_segment": {
@@ -803,56 +1049,169 @@ export function parseChatActionsResponse(
   };
 }
 
-function isAdvisoryOrQuestionQuery(userQuery: string): boolean {
-  const norm = normalizeForSearch(userQuery || "").trim();
-  if (!norm) return true;
-  if (/(goi y|de xuat|tu van|co nen|nen .* khong|kiem tra xem|xu ly sao|lam sao|the nao|thu xem|xem giup)/.test(norm)) {
-    return true;
-  }
-  const hasExplicitEditVerb =
-    /(gop|tach|chinh|dieu chinh|lui|tien|doi ten|cat |chuyen |xoa)/.test(norm);
-  if (norm.endsWith("?") && !hasExplicitEditVerb) {
-    return true;
-  }
-  return false;
-}
-
 function isTimelineEditQuery(userQuery: string): boolean {
   const norm = normalizeForSearch(userQuery || "");
-  return /(gop|tach|chinh|dieu chinh|lui|tien|doi ten|xoa|cat .* giay|chuyen .* giay|bat dau|ket thuc|ranh gioi)/.test(
+  return /(gop|tach|chinh|dieu chinh|lui|tien|doi ten|xoa|(?:cat|bot|lay|chuyen|keo dai) .* (?:giay|\ds\b)|bat dau|ket thuc|ranh gioi)/.test(
     norm
   );
 }
 
-/**
- * Quyết định thông minh khi nào cần hỏi xác nhận người dùng trước khi sửa timeline:
- * - BẮT BUỘC xác nhận: xóa đoạn (`delete_segment`), sửa nhiều thao tác (`>1`), câu hỏi tư vấn/gợi ý,
- *   hoặc khi AI tự đánh dấu mơ hồ (`confirm: true`).
- * - TỰ ÁP DỤNG NGAY (kèm nút Hoàn tác): 1 lệnh chỉnh sửa rõ ràng, cụ thể, an toàn.
- */
-export function shouldRequireConfirmation(
-  actions: ChatTimelineAction[],
-  userQuery: string,
-  llmRequestedConfirm?: boolean
-): boolean {
-  if (!actions || actions.length === 0) return false;
-  if (actions.length > 1) return true;
-  if (actions.some((a) => a.type === "delete_segment")) return true;
-  if (llmRequestedConfirm === true) return true;
-  if (isAdvisoryOrQuestionQuery(userQuery)) return true;
+function stripLeakedActionJson(text: string): string {
+  let cleaned = (text || "")
+    .replace(ACTION_BLOCK_REGEX, "")
+    .replace(UNCLOSED_ACTION_BLOCK_REGEX, "")
+    .replace(LEAKED_JSON_FENCE_REGEX, (full, body: string) =>
+      TIMELINE_ACTION_JSON_MARKER.test(body) ? "" : full
+    )
+    .replace(UNCLOSED_JSON_FENCE_REGEX, (full, body: string) =>
+      TIMELINE_ACTION_JSON_MARKER.test(body) ? "" : full
+    )
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 
-  // Nếu LLM không khai báo rõ confirm cho split_segment và câu lệnh không nêu mốc cụ thể hoặc không phải tách lại đoạn vừa gộp -> hỏi trước cho an toàn
-  const single = actions[0];
-  if (llmRequestedConfirm === undefined && single.type === "split_segment") {
-    const norm = normalizeForSearch(userQuery || "");
-    const hasExplicitTimeOrResplit =
-      /(\d+\s*(?:p|phut|:|s|giay)|lai nhu cu|vua roi|vua gop|hai doan|2 doan)/.test(norm);
-    if (!hasExplicitTimeOrResplit) {
-      return true;
+  // Nếu toàn bộ nội dung chỉ là raw JSON mảng/object action không bọc fence -> xóa sạch
+  if (
+    (cleaned.startsWith("{") || cleaned.startsWith("[")) &&
+    TIMELINE_ACTION_JSON_MARKER.test(cleaned)
+  ) {
+    cleaned = "";
+  }
+  return cleaned;
+}
+
+function buildFallbackActionReply(
+  actions: ChatTimelineAction[],
+  segments: ChatSegmentContext[],
+  seekActions: SeekAction[],
+  rejectedReasons: string[]
+): string {
+  if (actions.length > 0) {
+    const descriptions = actions.map((act) => {
+      const preview = describeChatAction(act, segments);
+      return `${preview.title} (${preview.after})`;
+    });
+    return `Hướng giải quyết: ${descriptions.join("; ")}. Bạn có muốn mình xác nhận áp dụng thay đổi này không?`;
+  }
+  if (seekActions.length > 0) {
+    return "Bạn có thể bấm vào mốc thời gian bên dưới để nghe kiểm tra nhanh.";
+  }
+  if (rejectedReasons.length > 0) {
+    return rejectedReasons.join(" ");
+  }
+  return "";
+}
+
+/**
+ * Parse phản hồi hoàn chỉnh từ Groq/OpenAI (`content` + native `tool_calls`),
+ * đảm bảo không bao giờ để lộ block `autocut-actions` hay raw JSON ra câu trả lời cho người dùng.
+ */
+export function parseGroqChatMessage(
+  message: GroqAssistantMessage | null | undefined,
+  segments: ChatSegmentContext[],
+  options: ChatActionValidationOptions = {}
+): ParsedChatActionsResult {
+  const rawContent = typeof message?.content === "string" ? message.content : "";
+  const contentParsed = parseChatActionsResponse(rawContent, segments, options);
+
+  const combinedActions: ChatTimelineAction[] = [...contentParsed.actions];
+  const combinedSeek: SeekAction[] = [...contentParsed.seekActions];
+  const combinedRejected: string[] = [...contentParsed.rejectedReasons];
+  let sawConfirmTrue = contentParsed.llmRequestedConfirm === true;
+  let sawConfirmFalse = contentParsed.llmRequestedConfirm === false;
+  let toolSummary = "";
+  let anySignCorrected = false;
+
+  const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+  for (const tc of toolCalls) {
+    const fnName = tc?.function?.name?.trim() || "";
+    const rawArgs = tc?.function?.arguments || "";
+    if (!rawArgs) continue;
+
+    let args: unknown;
+    try {
+      args = JSON.parse(rawArgs);
+    } catch {
+      continue;
+    }
+
+    if (fnName === TIMELINE_ACTIONS_TOOL.function.name && isRecord(args)) {
+      if (typeof args.summary === "string") {
+        const cleanSum = stripLeakedActionJson(args.summary);
+        if (cleanSum) toolSummary = cleanSum;
+      }
+      if (typeof args.confirm === "boolean") {
+        if (args.confirm) sawConfirmTrue = true;
+        else sawConfirmFalse = true;
+      }
+      const rawItems = Array.isArray(args.actions) ? args.actions : [];
+      for (const item of rawItems) {
+        if (isRecord(item) && typeof item.confirm === "boolean") {
+          if (item.confirm) sawConfirmTrue = true;
+          else sawConfirmFalse = true;
+        }
+        const normalized = normalizeRawAction(item, segments, options);
+        if (!normalized) continue;
+        if (normalized.kind === "action") {
+          combinedActions.push(normalized.action);
+          if (normalized.signCorrected) anySignCorrected = true;
+        } else if (normalized.kind === "seek") {
+          combinedSeek.push(normalized.action);
+        } else {
+          combinedRejected.push(normalized.reason);
+        }
+      }
+    } else if (isRecord(args)) {
+      // Dự phòng nếu model gọi trực tiếp tên action (vd: adjust_boundary / merge_segments)
+      const normalized = normalizeRawAction({ type: fnName, ...args }, segments, options);
+      if (normalized?.kind === "action") {
+        combinedActions.push(normalized.action);
+        if (normalized.signCorrected) anySignCorrected = true;
+      } else if (normalized?.kind === "seek") {
+        combinedSeek.push(normalized.action);
+      } else if (normalized?.kind === "rejected") {
+        combinedRejected.push(normalized.reason);
+      }
     }
   }
 
-  return false;
+  const dedupedActions = deduplicateSharedBoundaryActions(
+    combinedActions,
+    segments,
+    options.joinedVideos || []
+  );
+
+  const sanitizedContent = stripLeakedActionJson(contentParsed.cleanReply);
+  const finalReply = anySignCorrected
+    ? buildFallbackActionReply(dedupedActions, segments, combinedSeek, combinedRejected)
+    : sanitizedContent ||
+      toolSummary ||
+      buildFallbackActionReply(dedupedActions, segments, combinedSeek, combinedRejected);
+
+  const llmRequestedConfirm = sawConfirmTrue ? true : sawConfirmFalse ? false : undefined;
+
+  return {
+    cleanReply: finalReply,
+    actions: dedupedActions,
+    seekActions: combinedSeek,
+    rejectedReasons: combinedRejected,
+    hasUnclosedActionBlock: contentParsed.hasUnclosedActionBlock,
+    llmRequestedConfirm,
+  };
+}
+
+/**
+ * Mọi thao tác chỉnh sửa phân đoạn trên timeline (`actions.length > 0`) ĐỀU BẮT BUỘC
+ * hỏi xác nhận người dùng trước khi thực thi. Chỉ các lượt hỏi đáp/tua mốc không sửa
+ * phân đoạn (`actions.length === 0`) mới không cần xác nhận.
+ */
+export function shouldRequireConfirmation(
+  actions: ChatTimelineAction[],
+  _userQuery?: string,
+  _llmRequestedConfirm?: boolean
+): boolean {
+  void _userQuery;
+  void _llmRequestedConfirm;
+  return Array.isArray(actions) && actions.length > 0;
 }
 
 /**
@@ -1310,34 +1669,26 @@ export function selectRelevantTranscript(
 }
 
 /**
- * Xây dựng System Prompt gọn nhẹ cho Chatbot AutoCut với chính sách xác nhận thông minh
- * (tự áp dụng lệnh rõ ràng an toàn kèm Undo; đề xuất hướng giải quyết & hỏi xác nhận với lệnh xóa/mơ hồ/gợi ý).
+ * Xây dựng System Prompt gọn nhẹ cho Chatbot AutoCut dùng native tool `timeline_actions`.
  */
 export function buildChatSystemPrompt(
   videoContext: ChatVideoContext | undefined,
   latestUserQuery: string
 ): string {
-  let systemPrompt = `Bạn là Trợ lý AI AutoCut - trợ lý biên tập video & timeline chuyên nghiệp. Trả lời tiếng Việt ngắn gọn, rõ ràng.
+  let systemPrompt = `Bạn là Trợ lý AI AutoCut - trợ lý biên tập video & timeline chuyên nghiệp. Trả lời tiếng Việt ngắn gọn, trực diện.
 
 [QUY TẮC THAO TÁC TIMELINE]:
-- TUYỆT ĐỐI KHÔNG gọi function calling / tool native (hệ thống không đăng ký tool). Chỉ xuất tối đa 1 block markdown \`\`\`autocut-actions NGAY TRONG câu trả lời (KHÔNG đợi tin nhắn sau mới xuất).
-- Chọn trường "confirm" thông minh:
-  + "confirm": false (áp dụng ngay kèm nút Hoàn tác): khi người dùng ra lệnh RÕ RÀNG, CỤ THỂ, AN TOÀN (vd: gộp #1 và #2, tách lại đoạn vừa gộp, chỉnh #5 bắt đầu lúc 5p52, cắt 2s cuối #4 sang đầu #5, đổi tên). Trả lời gọn 1-2 câu mô tả thay đổi, không cần hỏi xác nhận lại.
-  + "confirm": true (đề xuất hướng giải quyết & hỏi xác nhận trước): khi XÓA phân đoạn (delete_segment), người dùng chỉ hỏi gợi ý/tư vấn, yêu cầu MƠ HỒ phải suy đoán mốc/biên (vd "lùi 1s đoạn 1" khi #1 đang ở 00:00), hoặc cần nhiều thao tác. Khi đó nêu ngắn gọn hướng giải quyết, Trước → Sau và hỏi xác nhận.
-- QUY TẮC ĐẶT TÊN KHI GỘP (merge_segments): BẮT BUỘC đặt "newTopic" là 1 tiêu đề tiếng Việt tự nhiên, ngắn gọn (4–10 từ), khái quát đúng nội dung chung của CẢ các phân đoạn được gộp (dựa trên tiêu đề gốc + transcript liên quan). KHÔNG ghép máy móc kiểu "Tên A & Tên B" hay đặt tên chung chung kiểu "Đoạn 1 và 2" (trừ khi người dùng chỉ định sẵn tên cụ thể).
-- QUY TẮC DỜI RANH GIỚI CHUNG: Chuyển thời gian giữa 2 đoạn liền kề (vd "phân đoạn 5 bắt đầu từ 5p52" -> 5*60+52 = 352.0s; hoặc "cắt 2s cuối #4 vào đầu #5") CHỈ xuất ĐÚNG 1 action adjust_boundary với "syncNeighbor": true (hệ thống tự cập nhật đoạn liền kề). KHÔNG xuất 2 adjust_boundary cho cùng 1 ranh giới và KHÔNG dùng split_segment + merge_segments để dời mốc.
-- Định dạng block (chỉ số 1-based #1..#N):
-\`\`\`autocut-actions
-[ ... ]
-\`\`\`
-Schema:
-- Gộp liền kề: {"type":"merge_segments","fromIndex":1,"toIndex":2,"newTopic":"Giới thiệu và cài đặt môi trường","confirm":false}
-- Dời mốc start/end: {"type":"adjust_boundary","segmentIndex":5,"edge":"start","newTime":352.0,"syncNeighbor":true,"confirm":false} (hoặc "deltaSeconds":-2)
-- Tách đoạn: {"type":"split_segment","segmentIndex":1,"splitTime":50.0,"firstTopic":"Phần 1","secondTopic":"Phần 2","confirm":false}
-- Đổi tên: {"type":"rename_segment","segmentIndex":1,"newTopic":"Tên mới","confirm":false}
-- Xóa đoạn (luôn confirm:true): {"type":"delete_segment","segmentIndex":4,"confirm":true}
-- Nhảy playhead (chỉ xem): {"type":"seek","time":70.0,"label":"Mốc 01:10"}
-- Nếu chỉ hỏi đáp/tóm tắt hoặc yêu cầu không khả thi, KHÔNG xuất block autocut-actions.`;
+- Khi người dùng yêu cầu gộp, tách, chỉnh độ dài/mốc thời gian, đổi tên, xóa phân đoạn hoặc tua tới mốc: HÃY GỌI tool \`timeline_actions\`.
+- KHÔNG BAO GIỜ viết mã JSON, block \`\`\`autocut-actions\`\`\` hay cấu trúc kỹ thuật vào câu trả lời cho người dùng.
+- Trong trường \`summary\` của tool \`timeline_actions\`, luôn nêu **hướng giải quyết ngắn gọn trong 1–2 câu tiếng Việt** (nêu rõ sẽ làm gì và mốc/tên mới) và **LUÔN kết thúc bằng câu hỏi xác nhận ngắn** (vd: "Bạn có muốn mình áp dụng thay đổi này không?").
+- BẮT BUỘC XÁC NHẬN TRƯỚC KHI CHỈNH SỬA: Với MỌI thao tác chỉnh sửa phân đoạn (\`merge_segments\`, \`adjust_boundary\`, \`split_segment\`, \`rename_segment\`, \`delete_segment\`), LUÔN đặt \`confirm: true\` và KHÔNG bao giờ khẳng định "đã thực hiện xong" trước khi người dùng xác nhận.
+- QUY TẮC ĐẶT TÊN KHI GỘP (\`merge_segments\`): BẮT BUỘC điền \`newTopic\` là 1 tiêu đề tiếng Việt tự nhiên, ngắn gọn (4–10 từ), khái quát đúng nội dung chung của CẢ các phân đoạn được gộp (dựa trên tiêu đề gốc + transcript liên quan). KHÔNG ghép máy móc kiểu "Tên A & Tên B" hay đặt tên chung chung kiểu "Đoạn 1 và 2".
+- QUY TẮC DỜI RANH GIỚI CHUNG (CỰC KỲ LƯU Ý DẤU \`deltaSeconds\`):
+  + Chuyển thời gian giữa 2 đoạn liền kề CHỈ truyền ĐÚNG 1 action \`adjust_boundary\` với \`syncNeighbor: true\`. KHÔNG tạo 2 \`adjust_boundary\` cho cùng 1 ranh giới và KHÔNG dùng \`split_segment + merge_segments\` để dời mốc.
+  + **Cắt/bớt X giây ĐẦU đoạn #B ghép vào CUỐI đoạn #(B-1)** (hoặc kéo dài cuối #(B-1)): ranh giới dời sang **PHẢI** → \`deltaSeconds\` là **SỐ DƯƠNG (+X)** vì mốc bắt đầu #B phải **TĂNG** (vd: "cắt 1 giây đầu phân đoạn 5 ghép vào cuối phân đoạn 4" → \`segmentIndex: 5, edge: "start", deltaSeconds: 1, syncNeighbor: true\`).
+  + **Cắt/bớt X giây CUỐI đoạn #A ghép vào ĐẦU đoạn #(A+1)** (hoặc kéo dài đầu #(A+1)): ranh giới dời sang **TRÁI** → \`deltaSeconds\` là **SỐ ÂM (-X)** vì mốc kết thúc #A phải **GIẢM** (vd: "cắt 3 giây cuối phân đoạn 6 ghép vào đầu phân đoạn 7" → \`segmentIndex: 6, edge: "end", deltaSeconds: -3, syncNeighbor: true\`).
+  + Chỉnh về mốc tuyệt đối (vd "phân đoạn 5 bắt đầu từ 5p52") → \`segmentIndex: 5, edge: "start", newTime: 352.0, syncNeighbor: true\`.
+- Nếu chỉ hỏi đáp/tóm tắt nội dung hoặc yêu cầu không khả thi, KHÔNG gọi tool mà trả lời văn bản ngắn gọn.`;
 
   if (!videoContext) {
     return systemPrompt;

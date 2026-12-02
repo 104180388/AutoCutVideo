@@ -428,35 +428,13 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
       const data = await resp.json();
       const botReply = data.reply || "Xin lỗi, hiện tại mình chưa nhận được phản hồi từ mô hình AI.";
       const proposedActions: ChatTimelineAction[] = Array.isArray(data.actions) ? data.actions : [];
-      const requiresConfirmation = data.requiresConfirmation !== false;
       const seekActions: SeekAction[] = Array.isArray(data.seekActions) ? data.seekActions : [];
       const rejectedReasons: string[] = Array.isArray(data.rejectedReasons) ? data.rejectedReasons : [];
       const actionPreviews = proposedActions.map((act) => describeChatAction(act, segments));
 
-      let nextStatus: ProposalStatus | undefined =
+      // Mọi yêu cầu chỉnh sửa phân đoạn luôn dừng ở trạng thái chờ xác nhận trước khi thực sự thay đổi timeline
+      const nextStatus: ProposalStatus | undefined =
         proposedActions.length > 0 ? "pending" : undefined;
-      let nextNote: string | undefined;
-
-      // Lệnh rõ ràng, an toàn (requiresConfirmation === false) -> áp dụng ngay lập tức kèm nút Hoàn tác
-      if (proposedActions.length > 0 && !requiresConfirmation) {
-        const autoRes = applyChatActions(segments, proposedActions, {
-          totalDuration,
-          joinedVideos,
-          sentences,
-        });
-        if (autoRes.ok) {
-          onApplySegments?.(autoRes.segments, {
-            action: autoRes.primaryActionType,
-            focusSegmentId: autoRes.focusSegmentId,
-            summary: autoRes.summary,
-          });
-          nextStatus = "applied";
-          nextNote = autoRes.summary;
-        } else {
-          nextStatus = "failed";
-          nextNote = autoRes.reason;
-        }
-      }
 
       setMessages((prev) => {
         const updatedPrev =
@@ -482,7 +460,6 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             proposedActions: proposedActions.length > 0 ? proposedActions : undefined,
             actionPreviews: actionPreviews.length > 0 ? actionPreviews : undefined,
             proposalStatus: nextStatus,
-            proposalNote: nextNote,
             seekActions: seekActions.length > 0 ? seekActions : undefined,
             rejectedReasons: rejectedReasons.length > 0 ? rejectedReasons : undefined,
           },
