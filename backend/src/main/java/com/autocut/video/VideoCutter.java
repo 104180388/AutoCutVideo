@@ -406,6 +406,7 @@ public class VideoCutter {
 
         // 4. Ưu tiên chế độ Siêu Tốc (Fast Stream-Copy -c copy) trước — chỉ khi được phép,
         //    vì stream-copy bám keyframe nên mốc cắt bị lệch (đo thực tế: chọn 2×4s ra 10,3s).
+        double clipDurationSec = Math.max(0.0, paddedEnd - paddedStart);
         List<String> fastCommand = buildCommandFast(inputSource, outputFile, startStr, endStr);
         if (allowFastCopy) {
         log.info("Thử cắt siêu tốc bằng Stream Copy (-c copy) [{} -> {}]: thô=[{} -> {}], đệm thở=[{} -> {}]",
@@ -416,7 +417,7 @@ public class VideoCutter {
             CompletableFuture<String> stderrFast = StreamUtil.readStreamAsync(processFast.getErrorStream());
             CompletableFuture<String> stdoutFast = StreamUtil.readStreamAsync(processFast.getInputStream());
 
-            int fastTimeout = Math.min(60, videoProps.getCutTimeoutSeconds());
+            int fastTimeout = calculateCutTimeoutSeconds(clipDurationSec, true);
             boolean finishedFast = processFast.waitFor(fastTimeout, TimeUnit.SECONDS);
 
             if (finishedFast && processFast.exitValue() == 0 && outputFile.exists() && outputFile.length() > 0) {
@@ -461,7 +462,7 @@ public class VideoCutter {
                 CompletableFuture<String> stderrFuture = StreamUtil.readStreamAsync(process.getErrorStream());
                 CompletableFuture<String> stdoutFuture = StreamUtil.readStreamAsync(process.getInputStream());
 
-                int timeoutSec = videoProps.getCutTimeoutSeconds() > 0 ? videoProps.getCutTimeoutSeconds() : 300;
+                int timeoutSec = calculateCutTimeoutSeconds(clipDurationSec, false);
                 boolean finished = process.waitFor(timeoutSec, TimeUnit.SECONDS);
 
                 long executionTimeMs = System.currentTimeMillis() - startTime;
@@ -517,6 +518,19 @@ public class VideoCutter {
         return lastFailure != null ? lastFailure
             : CutResult.failure(inputPathStr, outputPathStr, paddedStart, paddedEnd,
                 System.currentTimeMillis() - startTime, ErrorCode.UNKNOWN_ERROR, "Không thể cắt video");
+    }
+
+    /**
+     * Tính timeout động theo độ dài đoạn cắt để clip dài (ví dụ 8+ phút) không bị ngắt giữa chừng.
+     */
+    int calculateCutTimeoutSeconds(double clipDurationSeconds, boolean fastCopy) {
+        int baseTimeout = videoProps.getCutTimeoutSeconds() > 0 ? videoProps.getCutTimeoutSeconds() : 300;
+        double safeDuration = Math.max(0.0, clipDurationSeconds);
+        if (fastCopy) {
+            int minFastTimeout = Math.min(120, baseTimeout);
+            return Math.max(minFastTimeout, (int) Math.ceil(safeDuration * 0.5) + 60);
+        }
+        return Math.max(baseTimeout, (int) Math.ceil(safeDuration * 2.0) + 120);
     }
 
     /**

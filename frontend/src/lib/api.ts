@@ -402,6 +402,37 @@ export type RenderSegmentsRequest = SegmentsData & {
   segments: Array<Segment & { videoName?: string; videoUrl?: string; videoHash?: string }>;
 };
 
+const EXPORT_POLL_INTERVAL_MS = 1500;
+
+async function resolveAsyncExportResult<T>(initialJson: unknown): Promise<T> {
+  const payload = initialJson as { status?: string; jobId?: string } | null;
+  if (!payload || payload.status !== "PROCESSING" || !payload.jobId) {
+    return initialJson as T;
+  }
+
+  const jobId = payload.jobId;
+  while (true) {
+    await new Promise((resolve) => setTimeout(resolve, EXPORT_POLL_INTERVAL_MS));
+    const statusRes = await apiFetch(`${API_BASE}/export-status/${encodeURIComponent(jobId)}`, {
+      method: "GET",
+    });
+    if (!statusRes.ok) {
+      throw new Error(`Lỗi kiểm tra tiến trình export (HTTP ${statusRes.status})`);
+    }
+    const statusJson = (await statusRes.json()) as {
+      status?: string;
+      result?: T;
+      error?: string;
+    };
+    if (statusJson.status === "COMPLETED") {
+      return (statusJson.result ?? {}) as T;
+    }
+    if (statusJson.status === "ERROR") {
+      throw new Error(statusJson.error || "Export video thất bại");
+    }
+  }
+}
+
 export async function submitRenderSegments(
   segmentsData: RenderSegmentsRequest
 ): Promise<RenderResponse> {
@@ -409,7 +440,7 @@ export async function submitRenderSegments(
     const res = await apiFetch(`${API_BASE}/render`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(segmentsData),
+      body: JSON.stringify({ ...segmentsData, async: true }),
     });
 
     if (!res.ok) {
@@ -441,7 +472,8 @@ export async function submitRenderSegments(
       throw new Error(errorMsg);
     }
 
-    const json = (await res.json()) as {
+    const rawJson = await res.json();
+    const json = await resolveAsyncExportResult<{
       status?: string;
       message?: string;
       savedPlan?: string;
@@ -450,7 +482,7 @@ export async function submitRenderSegments(
       outputDirectory?: string;
       lesson?: string;
       engine?: string;
-    };
+    }>(rawJson);
 
     return {
       success: true,
@@ -479,6 +511,7 @@ export interface UploadVideoResponse {
   file_size: number;
   sha256: string;
   cloud_url: string;
+  duration?: number;
   transcript_file?: string;
   transcript?: TranscriptData;
   segmentsData?: SegmentsData;
@@ -855,6 +888,7 @@ export async function mergeSelectedClipsBackend(
         lesson: payload.lesson || "clips",
         user: payload.user || "admin",
         segments: validSegments,
+        async: true,
       }),
     });
 
@@ -873,7 +907,8 @@ export async function mergeSelectedClipsBackend(
       throw new Error(errorMsg);
     }
 
-    const data = (await res.json()) as MergeSelectedClipsResponse;
+    const rawData = await res.json();
+    const data = await resolveAsyncExportResult<MergeSelectedClipsResponse>(rawData);
     if (data.outputFile) {
       data.protectedDownloadUrl = await resolveProtectedDownloadClipUrl(data.outputFile);
       data.protectedPreviewUrl = await resolveProtectedPreviewClipUrl(data.outputFile);
