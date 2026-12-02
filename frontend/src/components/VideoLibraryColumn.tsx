@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Sparkles, Film, ListPlus, Play } from "lucide-react";
+import { Sparkles, Film, ListPlus, Play, ChevronLeft } from "lucide-react";
 import { Segment, TranscriptData } from "@/types";
 import { formatTime } from "@/lib/utils";
 import { cleanVideoStem } from "@/lib/videoMatching";
@@ -27,10 +27,12 @@ interface VideoLibraryColumnProps {
   videos: LibraryVideoCard[];
   currentSegments?: Segment[];
   activeSegmentId?: string;
+  isVisible?: boolean;
   onSelectVideo: (video: LibraryVideoCard) => void;
   onAppendVideo?: (video: LibraryVideoCard) => void;
   onSelectSegment?: (segment: Segment, index: number) => void;
   onOpenAddVideo?: () => void;
+  onToggleVisibility?: () => void;
 }
 
 export const PASTEL_GRADIENTS = [
@@ -47,9 +49,11 @@ export const VideoLibraryColumn: React.FC<VideoLibraryColumnProps> = ({
   videos,
   currentSegments = [],
   activeSegmentId,
+  isVisible = true,
   onSelectVideo,
   onAppendVideo,
   onSelectSegment,
+  onToggleVisibility,
 }) => {
   // Tab chuyển đổi: "Phân đoạn AI" (nếu có các đoạn đã phân tích) hoặc "Thư viện video"
   const hasSegments = currentSegments && currentSegments.length > 0;
@@ -70,7 +74,15 @@ export const VideoLibraryColumn: React.FC<VideoLibraryColumnProps> = ({
   };
 
   return (
-    <aside className="w-64 lg:w-72 bg-white/70 dark:bg-black/50 backdrop-blur-md border-r border-slate-200/80 dark:border-white/10 flex flex-col shrink-0 select-none z-10 text-slate-800 dark:text-slate-100 shadow-[1px_0_3px_rgba(0,0,0,0.02)] transition-colors duration-200">
+    <aside
+      aria-hidden={!isVisible}
+      className={`bg-white/70 dark:bg-black/50 backdrop-blur-md flex flex-col shrink-0 select-none z-10 text-slate-800 dark:text-slate-100 overflow-hidden transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none ${
+        isVisible
+          ? "w-64 lg:w-72 opacity-100 border-r border-slate-200/80 dark:border-white/10 shadow-[1px_0_3px_rgba(0,0,0,0.02)]"
+          : "w-0 opacity-0 border-r-0 pointer-events-none invisible"
+      }`}
+    >
+      <div className="w-64 lg:w-72 flex-1 flex flex-col min-h-0">
       {/* Column Header: Thư viện video */}
       <div className="h-12 border-b border-slate-200/80 dark:border-white/10 px-4 flex items-center justify-between bg-white/60 dark:bg-black/40 backdrop-blur-sm shrink-0">
         <div className="flex items-center gap-2">
@@ -79,6 +91,18 @@ export const VideoLibraryColumn: React.FC<VideoLibraryColumnProps> = ({
             Thư viện video
           </span>
         </div>
+        {onToggleVisibility && (
+          <button
+            type="button"
+            tabIndex={isVisible ? 0 : -1}
+            onClick={onToggleVisibility}
+            className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition cursor-pointer shrink-0"
+            title="Ẩn cột Thư viện video để mở rộng trình phát"
+            aria-label="Ẩn cột Thư viện video"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Sub Tabs: Phân đoạn AI (video nhỏ đã cắt) & Thư viện gốc */}
@@ -277,6 +301,7 @@ export const VideoLibraryColumn: React.FC<VideoLibraryColumnProps> = ({
           <ListPlus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           <span>+ Nối tiếp video từ thư viện</span>
         </button>
+      </div>
       </div>
     </aside>
   );

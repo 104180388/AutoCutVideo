@@ -17,9 +17,12 @@ import {
   Loader2,
   Plus,
   ShieldCheck,
+  PanelLeft,
+  FolderOpen,
 } from "lucide-react";
 import { AccountModal } from "@/components/AccountModal";
 import { ThemeColorPicker } from "@/components/ThemeColorPicker";
+import { FontSizePicker } from "@/components/FontSizePicker";
 import { isAdminUser } from "@/lib/admin";
 
 interface StudioHeaderProps {
@@ -33,6 +36,10 @@ interface StudioHeaderProps {
   isDemo?: boolean;
   themeColor?: string;
   selectedExportCount?: number;
+  isSidebarVisible?: boolean;
+  isLibraryVisible?: boolean;
+  onToggleSidebar?: () => void;
+  onToggleLibrary?: () => void;
   onThemeColorChange?: (color: string, isDark: boolean) => void;
   onRefreshFromBackend?: () => void;
   onExport?: () => void;
@@ -53,6 +60,10 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   isSaving = false,
   themeColor,
   selectedExportCount = 0,
+  isSidebarVisible = true,
+  isLibraryVisible = true,
+  onToggleSidebar,
+  onToggleLibrary,
   onThemeColorChange,
   onOpenAddVideo,
   onExport,
@@ -96,8 +107,50 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
   return (
     <>
       <header className="h-14 bg-white/75 dark:bg-black/60 backdrop-blur-md border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between px-4 lg:px-6 select-none shrink-0 z-40 text-slate-800 dark:text-slate-100 shadow-[0_1px_2px_rgba(0,0,0,0.03)] relative transition-colors duration-200">
-        {/* Left: LOGO & Badge matching reference image */}
-        <div className="flex items-center gap-3">
+        {/* Left: Sidebar Toggles, LOGO & Badge */}
+        <div className="flex items-center gap-2.5 sm:gap-3">
+          {(onToggleSidebar || onToggleLibrary) && (
+            <div className="flex items-center gap-1 pr-2 border-r border-slate-200/80 dark:border-white/10">
+              {onToggleSidebar && (
+                <button
+                  type="button"
+                  onClick={onToggleSidebar}
+                  aria-expanded={isSidebarVisible}
+                  aria-pressed={isSidebarVisible}
+                  title={isSidebarVisible ? "Ẩn thanh Sidebar trái" : "Hiện thanh Sidebar trái"}
+                  className={`p-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                    isSidebarVisible
+                      ? "bg-indigo-50/90 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200/80 dark:border-indigo-700/60"
+                      : "bg-white/80 dark:bg-white/10 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-white/10 hover:bg-white dark:hover:bg-white/20"
+                  }`}
+                >
+                  <PanelLeft className="w-4 h-4" />
+                </button>
+              )}
+              {onToggleLibrary && (
+                <button
+                  type="button"
+                  onClick={onToggleLibrary}
+                  aria-expanded={isLibraryVisible}
+                  aria-pressed={isLibraryVisible}
+                  title={
+                    isLibraryVisible
+                      ? "Ẩn cột Thư viện video để mở rộng trình phát"
+                      : "Hiện cột Thư viện video"
+                  }
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                    isLibraryVisible
+                      ? "bg-indigo-50/90 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200/80 dark:border-indigo-700/60"
+                      : "bg-white/80 dark:bg-white/10 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-white/10 hover:bg-white dark:hover:bg-white/20"
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden md:inline">Thư viện</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-xs">
               <Scissors className="w-4 h-4" />
@@ -229,6 +282,9 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
               </span>
             )}
           </button>
+
+          {/* Ô chỉnh cỡ chữ mặc định 14px ngay bên cạnh nút Export */}
+          <FontSizePicker />
 
           {/* Ô Thay Đổi Màu Nền Trang Web (Hơn 16 màu sáng & tối + Tự chọn) */}
           <ThemeColorPicker
