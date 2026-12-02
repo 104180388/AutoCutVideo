@@ -106,7 +106,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
 
   return (
     <>
-      <header className="h-14 bg-white/75 dark:bg-black/60 backdrop-blur-md border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between px-4 lg:px-6 select-none shrink-0 z-40 text-slate-800 dark:text-slate-100 shadow-[0_1px_2px_rgba(0,0,0,0.03)] relative transition-colors duration-200">
+      <header className="min-h-14 py-1.5 bg-white/75 dark:bg-black/60 backdrop-blur-md border-b border-slate-200/80 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 px-4 lg:px-6 select-none shrink-0 z-40 text-slate-800 dark:text-slate-100 shadow-[0_1px_2px_rgba(0,0,0,0.03)] relative transition-colors duration-200">
         {/* Left: Sidebar Toggles, LOGO & Badge */}
         <div className="flex items-center gap-2.5 sm:gap-3">
           {(onToggleSidebar || onToggleLibrary) && (
@@ -175,7 +175,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
         </div>
 
         {/* Right: Actions & User Account */}
-        <div className="flex items-center gap-2 sm:gap-2.5">
+        <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-2.5">
           {/* Nút Phân Tích AI / Chạy Lại AI */}
           {(onAnalyzeAI || onReAnalyzeAI) && (
             <button

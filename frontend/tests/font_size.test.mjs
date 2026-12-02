@@ -82,19 +82,48 @@ test("applyWebFontSize updates --app-font-size and --app-font-scale CSS variable
   assert.equal(Number(props.get("--app-font-scale")), Number((20 / 14).toFixed(4)));
 });
 
-test("globals.css unifies default 14px body and small utility font classes across all pages", () => {
+test("globals.css unifies default 14px body/UI scale via --app-font-scale without inflating micro-badges or breaking ratios at 20px", () => {
   const globalsCss = fs.readFileSync(
     path.join(frontendRoot, "src/app/globals.css"),
     "utf8",
   );
-  assert.match(globalsCss, /--app-font-size:\s*14px/);
+  // Single source of truth via --app-font-scale so body/UI/headings all scale together
   assert.match(globalsCss, /--app-font-scale:\s*1/);
-  assert.match(globalsCss, /font-size:\s*var\(--app-font-size,\s*14px\)/);
-  assert.match(globalsCss, /\.text-xs/);
-  assert.match(globalsCss, /\.text-\\\[7px\\\]/);
-  assert.match(globalsCss, /\.text-\\\[8px\\\]/);
-  assert.match(globalsCss, /\.text-\\\[10px\\\]/);
-  assert.match(globalsCss, /\.text-\\\[11px\\\]/);
+  assert.match(globalsCss, /--app-font-size:\s*calc\(14px \* var\(--app-font-scale,\s*1\)\)/);
+  assert.match(globalsCss, /body\s*\{[\s\S]*?font-size:\s*calc\(14px \* var\(--app-font-scale,\s*1\)\)/);
+
+  // Every text override rule must scale with --app-font-scale (never frozen at raw var(--app-font-size))
+  assert.doesNotMatch(
+    globalsCss,
+    /\.text-xs[\s\S]*?\{[\s\S]*?font-size:\s*var\(--app-font-size/,
+    "text-xs must multiply by --app-font-scale instead of static var(--app-font-size)",
+  );
+
+  // Micro graphics & compact badges (7px..11px) keep proportional compact scale instead of flattening to 14px
+  assert.match(globalsCss, /\.text-\\\[7px\\\][^}]*calc\(7px \* var\(--app-font-scale,\s*1\)\)/);
+  assert.match(globalsCss, /\.text-\\\[8px\\\][^}]*calc\(8px \* var\(--app-font-scale,\s*1\)\)/);
+  assert.match(globalsCss, /\.text-\\\[9px\\\][^}]*calc\(9px \* var\(--app-font-scale,\s*1\)\)/);
+  assert.match(globalsCss, /\.text-\\\[10px\\\][^}]*calc\(10px \* var\(--app-font-scale,\s*1\)\)/);
+  assert.match(globalsCss, /\.text-\\\[11px\\\][^}]*calc\(11px \* var\(--app-font-scale,\s*1\)\)/);
+
+  // Regular UI text (text-xs, text-sm, text-[13px], text-[14px]) uses unified 14px * scale
+  assert.match(globalsCss, /\.text-xs[\s\S]*?calc\(14px \* var\(--app-font-scale,\s*1\)\)/);
+  assert.match(globalsCss, /\.text-base[\s\S]*?calc\(16px \* var\(--app-font-scale,\s*1\)\)/);
+});
+
+test("tight containers allow flexible width and never clip text when scaled", () => {
+  const scenesTsx = fs.readFileSync(
+    path.join(frontendRoot, "src/components/TranscriptScenesPanel.tsx"),
+    "utf8",
+  );
+  assert.doesNotMatch(scenesTsx, /max-w-\[65px\]/);
+  assert.doesNotMatch(scenesTsx, /max-w-\[45px\]/);
+
+  const timelineTsx = fs.readFileSync(
+    path.join(frontendRoot, "src/components/StudioTimeline.tsx"),
+    "utf8",
+  );
+  assert.match(timelineTsx, /min-w-36/);
 });
 
 test("root layout initializes saved font size globally and StudioHeader renders FontSizePicker beside Export", () => {
