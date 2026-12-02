@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveEnvKey } from "@/lib/groqEnv";
+import { checkRateLimit, clientIpFor } from "@/lib/rateLimit";
 import {
   buildChatSystemPrompt,
   parseChatActionsResponse,
@@ -15,6 +16,20 @@ import {
 } from "@/lib/chatLogger";
 
 export const dynamic = "force-dynamic";
+
+/** F06 FR-3 — body lỗi 429 thống nhất với backend Spring. */
+function rateLimitedResponse(retryAfterSeconds: number, headers: Record<string, string>) {
+  return NextResponse.json(
+    {
+      error: {
+        code: "RATE_LIMITED",
+        message: `Bạn đã gửi quá nhiều tin nhắn. Thử lại sau ${retryAfterSeconds} giây.`,
+        details: { group: "chat", retryAfterSeconds },
+      },
+    },
+    { status: 429, headers: { ...headers, "Retry-After": String(retryAfterSeconds) } }
+  );
+}
 
 interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -78,6 +93,14 @@ export async function POST(req: NextRequest) {
   const reqStartMs = Date.now();
 
   try {
+    // F06 — route này dùng khoá Groq của máy chủ nên phải chặn trước khi đọc body:
+    // đọc body trước là đã cho kẻ gọi tự do đốt băng thông và CPU.
+    const clientIp = clientIpFor(req);
+    const limit = checkRateLimit({ group: "chat", ip: clientIp });
+    if (!limit.allowed) {
+      return rateLimitedResponse(limit.retryAfterSeconds, limit.headers);
+    }
+
     const body = (await req.json()) as ChatRequestBody;
     const { messages, apiKey: customKey, videoContext } = body;
 

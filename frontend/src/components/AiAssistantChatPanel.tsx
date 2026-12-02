@@ -10,12 +10,14 @@ import {
   Loader2,
   Bot,
   RefreshCw,
+  Timer as TimerIcon,
   Check,
   X,
   RotateCcw,
   Clock,
   AlertTriangle,
 } from "lucide-react";
+import { describeRetryAfter, readRateLimitError } from "@/lib/rateLimitFeedback";
 import {
   applyChatActions,
   classifyConfirmationIntent,
@@ -27,6 +29,17 @@ import {
 import { formatTime } from "@/lib/utils";
 
 export type ProposalStatus = "pending" | "applied" | "cancelled" | "superseded" | "failed";
+
+/**
+ * Lỗi riêng cho trường hợp bị giới hạn tần suất, để phần hiển thị phân biệt được
+ * với lỗi mạng — hai thứ cần câu thông báo khác nhau.
+ */
+class RateLimitedInChat extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RateLimitedInChat";
+  }
+}
 
 export interface ChatMessage {
   id: string;
@@ -52,6 +65,8 @@ interface AiAssistantChatPanelProps {
   joinedVideos?: JoinedVideoClip[];
   sentences?: Sentence[];
   isAnalyzing?: boolean;
+  /** F06 — số giây còn phải chờ sau khi bị 429; nút Phân tích AI bị khoá tới khi hết. */
+  rateLimitWaitSeconds?: number;
   canUndo?: boolean;
   onAnalyzeAI?: () => void;
   onReAnalyzeAI?: () => void;
@@ -80,6 +95,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
   joinedVideos = [],
   sentences = [],
   isAnalyzing = false,
+  rateLimitWaitSeconds = 0,
   canUndo = false,
   onAnalyzeAI,
   onReAnalyzeAI,
@@ -422,6 +438,11 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
       });
 
       if (!resp.ok) {
+        // F06 — 429 phải nói rõ là bị giới hạn và còn bao lâu, không phải "mất mạng".
+        const limited = await readRateLimitError(resp);
+        if (limited) {
+          throw new RateLimitedInChat(limited.message);
+        }
         throw new Error(`Mã lỗi HTTP: ${resp.status}`);
       }
 
@@ -488,13 +509,20 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
           },
         ];
       });
-    } catch {
+    } catch (err) {
+      // F06 — bị giới hạn thì hiện tin nhắn riêng, tách khỏi nhánh "mất kết nối"
+      // để người dùng không đi kiểm tra mạng vô ích.
+      const rateLimited = err instanceof RateLimitedInChat;
       setMessages((prev) => [
         ...prev,
         {
           id: `bot_${Date.now()}`,
           sender: "bot",
-          text: "⚠️ Không thể kết nối tới Trợ lý AI. Bạn vui lòng kiểm tra lại kết nối mạng hoặc thử lại sau nhé!",
+          text: rateLimited
+            ? `⏳ Bạn đã gửi quá nhiều tin nhắn, vui lòng chờ rồi thử lại. (${
+                (err as Error).message
+              })`
+            : "⚠️ Không thể kết nối tới Trợ lý AI. Bạn vui lòng kiểm tra lại kết nối mạng hoặc thử lại sau nhé!",
           provider: "Hệ thống",
         },
       ]);
@@ -601,14 +629,23 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             {onAnalyzeAI && (
               <button
                 onClick={onAnalyzeAI}
-                disabled={isAnalyzing}
+                disabled={isAnalyzing || rateLimitWaitSeconds > 0}
                 className="text-xs font-bold px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                title="Phân tích AI để phân đoạn video"
+                title={
+                  rateLimitWaitSeconds > 0
+                    ? `Đã hết lượt phân tích. Chờ ${describeRetryAfter(rateLimitWaitSeconds)} rồi thử lại.`
+                    : "Phân tích AI để phân đoạn video"
+                }
               >
                 {isAnalyzing ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>Đang phân tích...</span>
+                  </>
+                ) : rateLimitWaitSeconds > 0 ? (
+                  <>
+                    <TimerIcon className="w-3.5 h-3.5 text-amber-200" />
+                    <span>Chờ {describeRetryAfter(rateLimitWaitSeconds)}</span>
                   </>
                 ) : (
                   <>
