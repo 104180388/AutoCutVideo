@@ -264,8 +264,8 @@ export default function Home() {
   useEffect(() => {
     if (!isSessionLoaded || !data.lesson) return;
     let cancelled = false;
-    const username = currentUser?.username || "admin";
-    fetchVideoPeaks(data.lesson, username, data.video).then((res) => {
+    const userKey = currentUser?.id || currentUser?.username || "admin";
+    fetchVideoPeaks(data.lesson, userKey, data.video).then((res) => {
       if (cancelled) return;
       if (res.source === "api" && res.data && Array.isArray(res.data.peaks)) {
         setAudioPeaks(res.data.peaks);
@@ -276,7 +276,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [isSessionLoaded, data.lesson, data.video, currentUser?.username]);
+  }, [isSessionLoaded, data.lesson, data.video, currentUser?.id, currentUser?.username]);
 
   // Video Library cards on left column
   const [libraryCards, setLibraryCards] = useState<LibraryVideoCard[]>(DEFAULT_LIBRARY_CARDS);
