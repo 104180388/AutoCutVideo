@@ -44,6 +44,7 @@ interface StudioTimelineProps {
   joinedVideos?: JoinedVideoClip[];
   volume?: number;
   isMuted?: boolean;
+  audioPeaks?: number[];
   isMergingSelectedClips?: boolean;
   checkedSegmentIds?: string[];
   onCheckedSegmentIdsChange?: (ids: string[]) => void;
@@ -68,6 +69,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   canUndo = false,
   canRedo = false,
   joinedVideos = [],
+  audioPeaks = [],
   isMergingSelectedClips = false,
   checkedSegmentIds: controlledCheckedIds,
   onCheckedSegmentIdsChange,
@@ -373,10 +375,27 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
     return gaps;
   }, [segments, totalDuration]);
 
-  // Audio waveform vertical bars matching emerald green in reference image
+  // Audio waveform vertical bars: ưu tiên dữ liệu peaks thật từ Backend, fallback khi chưa tải xong
   const waveformBars = useMemo(() => {
-    const count = 90;
+    const count = 120;
     const bars: number[] = [];
+
+    if (audioPeaks && audioPeaks.length > 0) {
+      const bucketSize = audioPeaks.length / count;
+      for (let i = 0; i < count; i++) {
+        const startIdx = Math.floor(i * bucketSize);
+        const endIdx = Math.max(startIdx + 1, Math.floor((i + 1) * bucketSize));
+        let maxPeak = 0;
+        for (let j = startIdx; j < endIdx && j < audioPeaks.length; j++) {
+          if (audioPeaks[j] > maxPeak) {
+            maxPeak = audioPeaks[j];
+          }
+        }
+        // Giữ tối thiểu 8% cho đoạn im lặng và tối đa 100% cho đoạn cao trào
+        bars.push(Math.min(100, Math.max(8, Math.round(maxPeak))));
+      }
+      return bars;
+    }
 
     for (let i = 0; i < count; i++) {
       const wave1 = Math.sin(i * 0.28) * 35;
@@ -386,7 +405,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
       bars.push(height);
     }
     return bars;
-  }, []);
+  }, [audioPeaks]);
 
   // Generate ruler markers: 00:00, 00:53, 01:47, 02:40, 03:34, 04:27, 05:21, 06:14...
   const rulerTicks = useMemo(() => {
@@ -901,21 +920,39 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
           {/* Track 2: Âm thanh (Emerald green waveform inside mint pill container) */}
           <div className="h-16 relative w-full flex items-center py-1">
             <div className="w-full h-full bg-[#ecfdf5] dark:bg-emerald-950/40 rounded-2xl border border-emerald-200/90 dark:border-emerald-800/60 flex items-center justify-between px-3 gap-0.5 overflow-hidden">
-              {waveformBars.map((height, i) => {
-                const barTime = (i / Math.max(1, waveformBars.length)) * totalDuration;
-                const isInDeletedGap = deletedGaps.some(
-                  (g) => barTime >= g.start && barTime <= g.end
+              {(() => {
+                const activeBarIdx = Math.floor(
+                  (currentTime / Math.max(1, totalDuration)) * waveformBars.length
                 );
-                return (
-                  <div
-                    key={i}
-                    style={{ height: `${height}%` }}
-                    className={`w-1 rounded-full shrink-0 transition-all duration-150 ${
-                      isInDeletedGap ? "bg-slate-300 opacity-20" : "bg-[#10b981]"
-                    }`}
-                  />
-                );
-              })}
+                return waveformBars.map((height, i) => {
+                  const barTime = (i / Math.max(1, waveformBars.length)) * totalDuration;
+                  const isInDeletedGap = deletedGaps.some(
+                    (g) => barTime >= g.start && barTime <= g.end
+                  );
+                  const isPlayed = barTime <= currentTime;
+                  const dist = Math.abs(i - activeBarIdx);
+                  const isActivePulse = playing && !isInDeletedGap && dist <= 2 && height > 15;
+                  const displayHeight = isActivePulse
+                    ? Math.min(100, Math.round(height * (1.14 - dist * 0.04)))
+                    : height;
+
+                  return (
+                    <div
+                      key={i}
+                      style={{ height: `${displayHeight}%` }}
+                      className={`w-1 rounded-full shrink-0 transition-all duration-100 ${
+                        isInDeletedGap
+                          ? "bg-slate-300 opacity-20"
+                          : isActivePulse
+                          ? "bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.7)]"
+                          : isPlayed
+                          ? "bg-[#10b981]"
+                          : "bg-emerald-400/50 dark:bg-emerald-700/50"
+                      }`}
+                    />
+                  );
+                });
+              })()}
             </div>
           </div>
 
