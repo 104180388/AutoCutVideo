@@ -8,102 +8,119 @@
     "section_no" : 1,
     "section" : "01_gioi-thieu",
     "topic_no" : 1,
-    "topic" : "Giới thiệu chủ đề và khách mời",
-    "slug" : "gioi-thieu-chu-de-va-khach-moi",
+    "topic" : "Tổng quan và mục tiêu định hướng Web3 Developer",
+    "slug" : "tong-quan-va-muc-tieu-dinh-huong-web3-developer",
     "start_id" : "S0001",
-    "end_id" : "S0046",
+    "end_id" : "S0035",
     "start" : 0.0,
-    "end" : 123.72,
+    "end" : 379.77,
     "parts" : [ {
       "part" : 1,
       "start" : 0.0,
-      "end" : 125.82,
-      "file" : "01_gioi-thieu-chu-de-va-khach-moi.mp4"
+      "end" : 379.77,
+      "file" : "01_tong-quan-va-muc-tieu-dinh-huong-web3-developer.mp4"
     } ]
   }, {
     "id" : "seg_ai_02",
     "section_no" : 2,
-    "section" : "02_ly-thuyet-lo-trinh",
-    "topic_no" : 1,
-    "topic" : "Hệ sinh thái blockchain và các tiêu chí đánh giá",
-    "slug" : "he-sinh-thai-blockchain-va-tieu-chi-danh-gia",
-    "start_id" : "S0047",
-    "end_id" : "S0123",
-    "start" : 123.72,
-    "end" : 379.56,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 2,
+    "topic" : "Lựa chọn ngôn ngữ lập trình cho Web3 và Blockchain",
+    "slug" : "lua-chon-ngon-ngu-lap-trinh-cho-web3-va-blockcha",
+    "start_id" : "S0036",
+    "end_id" : "S0062",
+    "start" : 379.77,
+    "end" : 582.72,
     "parts" : [ {
       "part" : 1,
-      "start" : 125.82,
-      "end" : 379.56,
-      "file" : "01_he-sinh-thai-blockchain-va-tieu-chi-danh-gia.mp4"
+      "start" : 379.77,
+      "end" : 582.72,
+      "file" : "01_lua-chon-ngon-ngu-lap-trinh-cho-web3-va-blockcha.mp4"
     } ]
   }, {
     "id" : "seg_ai_03",
     "section_no" : 2,
-    "section" : "02_ly-thuyet-lo-trinh",
-    "topic_no" : 2,
-    "topic" : "Lựa chọn ngôn ngữ lập trình cho Web3",
-    "slug" : "lua-chon-ngon-ngu-lap-trinh-cho-web3",
-    "start_id" : "S0124",
-    "end_id" : "S0236",
-    "start" : 379.56,
-    "end" : 732.96,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 3,
+    "topic" : "Hệ sinh thái Blockchain, Ngôn ngữ Rust và các Framework",
+    "slug" : "he-sinh-thai-blockchain-ngon-ngu-rust-va-cac-fra",
+    "start_id" : "S0063",
+    "end_id" : "S0088",
+    "start" : 582.72,
+    "end" : 764.72,
     "parts" : [ {
       "part" : 1,
-      "start" : 379.56,
-      "end" : 732.96,
-      "file" : "02_lua-chon-ngon-ngu-lap-trinh-cho-web3.mp4"
+      "start" : 582.72,
+      "end" : 764.72,
+      "file" : "02_he-sinh-thai-blockchain-ngon-ngu-rust-va-cac-fra.mp4"
     } ]
   }, {
     "id" : "seg_ai_04",
     "section_no" : 2,
-    "section" : "02_ly-thuyet-lo-trinh",
-    "topic_no" : 3,
-    "topic" : "Framework và định hướng tham gia Hackathon",
-    "slug" : "framework-va-dinh-huong-tham-gia-hackathon",
-    "start_id" : "S0237",
-    "end_id" : "S0327",
-    "start" : 732.96,
-    "end" : 968.59,
+    "section" : "02_ly-thuyet",
+    "topic_no" : 4,
+    "topic" : "Kỹ năng toàn diện của Web3 Developer và tầm quan trọng của Hackathon",
+    "slug" : "ky-nang-toan-dien-cua-web3-developer-va-tam-quan",
+    "start_id" : "S0089",
+    "end_id" : "S0105",
+    "start" : 764.72,
+    "end" : 916.21,
     "parts" : [ {
       "part" : 1,
-      "start" : 732.96,
-      "end" : 968.59,
-      "file" : "03_framework-va-dinh-huong-tham-gia-hackathon.mp4"
+      "start" : 764.72,
+      "end" : 916.21,
+      "file" : "03_ky-nang-toan-dien-cua-web3-developer-va-tam-quan.mp4"
     } ]
   }, {
     "id" : "seg_ai_05",
     "section_no" : 3,
-    "section" : "03_hoi-dap-tong-ket",
-    "topic_no" : 1,
-    "topic" : "Giải đáp thắc mắc về thị trường blockchain tại Việt Nam",
+    "section" : "03_hoi-dap",
+    "topic_no" : 5,
+    "topic" : "Giải đáp thắc mắc về thị trường Blockchain tại Việt Nam",
     "slug" : "giai-dap-thac-mac-ve-thi-truong-blockchain-tai-v",
-    "start_id" : "S0328",
-    "end_id" : "S0507",
-    "start" : 968.59,
-    "end" : 1257.93,
+    "start_id" : "S0106",
+    "end_id" : "S0155",
+    "start" : 916.21,
+    "end" : 1191.21,
     "parts" : [ {
       "part" : 1,
-      "start" : 968.59,
-      "end" : 1257.93,
+      "start" : 916.21,
+      "end" : 1191.21,
       "file" : "01_giai-dap-thac-mac-ve-thi-truong-blockchain-tai-v.mp4"
     } ]
   }, {
     "id" : "seg_ai_06",
     "section_no" : 3,
-    "section" : "03_hoi-dap-tong-ket",
-    "topic_no" : 2,
-    "topic" : "Cơ hội thực tập, tìm kiếm việc làm và lời khuyên tổng kết",
-    "slug" : "co-hoi-thuc-tap-tim-kiem-viec-lam-va-loi-khuyen",
-    "start_id" : "S0508",
-    "end_id" : "S0649",
-    "start" : 1257.93,
+    "section" : "03_hoi-dap",
+    "topic_no" : 6,
+    "topic" : "Chia sẻ lộ trình học tập, chứng chỉ và cơ hội thực tập",
+    "slug" : "chia-se-lo-trinh-hoc-tap-chung-chi-va-co-hoi-thu",
+    "start_id" : "S0156",
+    "end_id" : "S0182",
+    "start" : 1191.21,
+    "end" : 1326.16,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 1191.21,
+      "end" : 1326.16,
+      "file" : "02_chia-se-lo-trinh-hoc-tap-chung-chi-va-co-hoi-thu.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_07",
+    "section_no" : 4,
+    "section" : "04_tong-ket",
+    "topic_no" : 7,
+    "topic" : "Tổng kết và lời khuyên cho người học trái ngành",
+    "slug" : "tong-ket-va-loi-khuyen-cho-nguoi-hoc-trai-nganh",
+    "start_id" : "S0183",
+    "end_id" : "S0191",
+    "start" : 1326.16,
     "end" : 1479.46,
     "parts" : [ {
       "part" : 1,
-      "start" : 1257.93,
+      "start" : 1326.16,
       "end" : 1479.46,
-      "file" : "02_co-hoi-thuc-tap-tim-kiem-viec-lam-va-loi-khuyen.mp4"
+      "file" : "01_tong-ket-va-loi-khuyen-cho-nguoi-hoc-trai-nganh.mp4"
     } ]
   } ]
 }
