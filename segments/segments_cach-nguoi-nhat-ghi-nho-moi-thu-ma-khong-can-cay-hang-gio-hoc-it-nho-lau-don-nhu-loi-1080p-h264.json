@@ -8,8 +8,8 @@
     "section_no" : 1,
     "section" : "01_gioi-thieu",
     "topic_no" : 1,
-    "topic" : "Giới thiệu về vấn đề ghi nhớ và phương pháp học của người Nhật",
-    "slug" : "gioi-thieu-van-de-ghi-nho",
+    "topic" : "Vấn đề ghi nhớ và giới thiệu giải pháp từ người Nhật",
+    "slug" : "van-de-ghi-nho-va-giai-phap-tu-nguoi-nhat",
     "start_id" : "S0001",
     "end_id" : "S0020",
     "start" : 0.0,
@@ -18,7 +18,7 @@
       "part" : 1,
       "start" : 0.0,
       "end" : 85.24,
-      "file" : "01_gioi-thieu-van-de-ghi-nho.mp4"
+      "file" : "01_van-de-ghi-nho-va-giai-phap-tu-nguoi-nhat.mp4"
     } ]
   }, {
     "id" : "seg_ai_02",
@@ -28,13 +28,13 @@
     "topic" : "Phương pháp Active Recall - Luyện trí nhớ như Samurai",
     "slug" : "phuong-phap-active-recall",
     "start_id" : "S0021",
-    "end_id" : "S0037",
+    "end_id" : "S0038",
     "start" : 85.24,
-    "end" : 160.6,
+    "end" : 176.95,
     "parts" : [ {
       "part" : 1,
       "start" : 85.24,
-      "end" : 160.6,
+      "end" : 176.95,
       "file" : "01_phuong-phap-active-recall.mp4"
     } ]
   }, {
@@ -42,16 +42,16 @@
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 3,
-    "topic" : "Phương pháp Kumon - Học theo từng bước nhỏ",
+    "topic" : "Phương pháp Kumon - Chia nhỏ kiến thức và học đều đặn",
     "slug" : "phuong-phap-kumon",
-    "start_id" : "S0038",
-    "end_id" : "S0052",
-    "start" : 160.6,
-    "end" : 252.0,
+    "start_id" : "S0039",
+    "end_id" : "S0053",
+    "start" : 176.95,
+    "end" : 251.6,
     "parts" : [ {
       "part" : 1,
-      "start" : 160.6,
-      "end" : 252.0,
+      "start" : 176.95,
+      "end" : 251.6,
       "file" : "02_phuong-phap-kumon.mp4"
     } ]
   }, {
@@ -59,15 +59,15 @@
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 4,
-    "topic" : "Phương pháp Spaced Repetition - Ôn tập đúng thời điểm",
+    "topic" : "Phương pháp Spaced Repetition - Ôn tập cách quãng",
     "slug" : "phuong-phap-spaced-repetition",
-    "start_id" : "S0053",
+    "start_id" : "S0054",
     "end_id" : "S0076",
-    "start" : 252.0,
+    "start" : 251.6,
     "end" : 351.21,
     "parts" : [ {
       "part" : 1,
-      "start" : 252.0,
+      "start" : 251.6,
       "end" : 351.21,
       "file" : "03_phuong-phap-spaced-repetition.mp4"
     } ]
@@ -76,16 +76,16 @@
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 5,
-    "topic" : "Phương pháp Kaizen - Cải thiện nhỏ bé mỗi ngày",
+    "topic" : "Phương pháp Kaizen - Cải thiện nhỏ mỗi ngày",
     "slug" : "phuong-phap-kaizen",
     "start_id" : "S0077",
-    "end_id" : "S0083",
+    "end_id" : "S0095",
     "start" : 351.21,
-    "end" : 442.55,
+    "end" : 441.91,
     "parts" : [ {
       "part" : 1,
       "start" : 351.21,
-      "end" : 442.55,
+      "end" : 441.91,
       "file" : "04_phuong-phap-kaizen.mp4"
     } ]
   }, {
@@ -93,34 +93,34 @@
     "section_no" : 2,
     "section" : "02_ly-thuyet",
     "topic_no" : 6,
-    "topic" : "Phương pháp Zanshin - Tập trung tối đa vào hiện tại",
-    "slug" : "phuong-phap-zanshin",
-    "start_id" : "S0084",
-    "end_id" : "S0107",
-    "start" : 442.55,
+    "topic" : "Phương pháp Janshin - Tập trung tuyệt đối vào hiện tại",
+    "slug" : "phuong-phap-janshin",
+    "start_id" : "S0096",
+    "end_id" : "S0118",
+    "start" : 441.91,
     "end" : 570.25,
     "parts" : [ {
       "part" : 1,
-      "start" : 442.55,
+      "start" : 441.91,
       "end" : 570.25,
-      "file" : "05_phuong-phap-zanshin.mp4"
+      "file" : "05_phuong-phap-janshin.mp4"
     } ]
   }, {
     "id" : "seg_ai_07",
     "section_no" : 3,
     "section" : "03_tong-ket",
     "topic_no" : 7,
-    "topic" : "Tổng kết các phương pháp và lời kêu gọi hành động",
-    "slug" : "tong-ket-va-hanh-dong",
-    "start_id" : "S0108",
-    "end_id" : "S0116",
+    "topic" : "Tổng kết 5 phương pháp và lời kêu gọi hành động",
+    "slug" : "tong-ket-va-loi-keu-goi-hanh-dong",
+    "start_id" : "S0119",
+    "end_id" : "S0127",
     "start" : 570.25,
     "end" : 602.42,
     "parts" : [ {
       "part" : 1,
       "start" : 570.25,
       "end" : 602.42,
-      "file" : "01_tong-ket-va-hanh-dong.mp4"
+      "file" : "01_tong-ket-va-loi-keu-goi-hanh-dong.mp4"
     } ]
   } ]
 }

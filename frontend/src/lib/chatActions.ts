@@ -907,15 +907,47 @@ function normalizeRawAction(
   }
 }
 
-function deduplicateSharedBoundaryActions(
+function getActionTargetDedupKey(action: Exclude<ChatTimelineAction, AdjustBoundaryAction>): string {
+  switch (action.type) {
+    case "merge_segments":
+      return `merge_segments:${[...action.segmentIds].sort().join(",")}`;
+    case "split_segment":
+      return `split_segment:${action.segmentId}`;
+    case "rename_segment":
+      return `rename_segment:${action.segmentId}`;
+    case "delete_segment":
+      return `delete_segment:${action.segmentId}`;
+  }
+}
+
+function deduplicateChatActions(
   actions: ChatTimelineAction[],
   segments: ChatSegmentContext[],
   joinedVideos: JoinedVideoClip[]
 ): ChatTimelineAction[] {
   const result: ChatTimelineAction[] = [];
+  const targetKeyToResultIdx = new Map<string, number>();
 
   for (const action of actions) {
     if (action.type !== "adjust_boundary") {
+      const key = getActionTargetDedupKey(action);
+      const existingIdx = targetKeyToResultIdx.get(key);
+      if (existingIdx !== undefined) {
+        const existing = result[existingIdx];
+        if (existing.type === "merge_segments" && action.type === "merge_segments" && action.newTopic && !existing.newTopic) {
+          result[existingIdx] = { ...existing, newTopic: action.newTopic };
+        } else if (existing.type === "split_segment" && action.type === "split_segment") {
+          result[existingIdx] = {
+            ...existing,
+            firstTopic: existing.firstTopic || action.firstTopic,
+            secondTopic: existing.secondTopic || action.secondTopic,
+          };
+        } else if (existing.type === "rename_segment" && action.type === "rename_segment" && action.newTopic.trim()) {
+          result[existingIdx] = { ...existing, newTopic: action.newTopic };
+        }
+        continue;
+      }
+      targetKeyToResultIdx.set(key, result.length);
       result.push(action);
       continue;
     }
@@ -977,6 +1009,18 @@ function deduplicateSharedBoundaryActions(
   return result;
 }
 
+function deduplicateSeekActions(seeks: SeekAction[]): SeekAction[] {
+  const seen = new Set<number>();
+  const result: SeekAction[] = [];
+  for (const s of seeks) {
+    const key = Math.round(s.time * 10);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(s);
+  }
+  return result;
+}
+
 /**
  * Tách block ```autocut-actions``` khỏi câu trả lời của LLM và kiểm tra hợp lệ từng action.
  */
@@ -1031,7 +1075,7 @@ export function parseChatActionsResponse(
     }
   }
 
-  const actions = deduplicateSharedBoundaryActions(
+  const actions = deduplicateChatActions(
     rawValidActions,
     segments,
     options.joinedVideos || []
@@ -1042,7 +1086,7 @@ export function parseChatActionsResponse(
   return {
     cleanReply,
     actions,
-    seekActions,
+    seekActions: deduplicateSeekActions(seekActions),
     rejectedReasons,
     hasUnclosedActionBlock,
     llmRequestedConfirm,
@@ -1111,13 +1155,11 @@ export function parseGroqChatMessage(
   options: ChatActionValidationOptions = {}
 ): ParsedChatActionsResult {
   const rawContent = typeof message?.content === "string" ? message.content : "";
-  const contentParsed = parseChatActionsResponse(rawContent, segments, options);
-
-  const combinedActions: ChatTimelineAction[] = [...contentParsed.actions];
-  const combinedSeek: SeekAction[] = [...contentParsed.seekActions];
-  const combinedRejected: string[] = [...contentParsed.rejectedReasons];
-  let sawConfirmTrue = contentParsed.llmRequestedConfirm === true;
-  let sawConfirmFalse = contentParsed.llmRequestedConfirm === false;
+  const toolActions: ChatTimelineAction[] = [];
+  const toolSeek: SeekAction[] = [];
+  const toolRejected: string[] = [];
+  let sawConfirmTrue = false;
+  let sawConfirmFalse = false;
   let toolSummary = "";
   let anySignCorrected = false;
 
@@ -1152,49 +1194,70 @@ export function parseGroqChatMessage(
         const normalized = normalizeRawAction(item, segments, options);
         if (!normalized) continue;
         if (normalized.kind === "action") {
-          combinedActions.push(normalized.action);
+          toolActions.push(normalized.action);
           if (normalized.signCorrected) anySignCorrected = true;
         } else if (normalized.kind === "seek") {
-          combinedSeek.push(normalized.action);
+          toolSeek.push(normalized.action);
         } else {
-          combinedRejected.push(normalized.reason);
+          toolRejected.push(normalized.reason);
         }
       }
     } else if (isRecord(args)) {
       // Dự phòng nếu model gọi trực tiếp tên action (vd: adjust_boundary / merge_segments)
       const normalized = normalizeRawAction({ type: fnName, ...args }, segments, options);
       if (normalized?.kind === "action") {
-        combinedActions.push(normalized.action);
+        toolActions.push(normalized.action);
         if (normalized.signCorrected) anySignCorrected = true;
       } else if (normalized?.kind === "seek") {
-        combinedSeek.push(normalized.action);
+        toolSeek.push(normalized.action);
       } else if (normalized?.kind === "rejected") {
-        combinedRejected.push(normalized.reason);
+        toolRejected.push(normalized.reason);
       }
     }
   }
 
-  const dedupedActions = deduplicateSharedBoundaryActions(
-    combinedActions,
+  // Ưu tiên tuyệt đối native tool_calls nếu model đã trả action/seek qua tool_calls,
+  // tránh cộng dồn trùng lặp với block ```autocut-actions``` cũ trong content (chỉ đọc content để tương thích ngược khi không có tool_calls hợp lệ).
+  const hasToolOutputs =
+    toolActions.length > 0 || toolSeek.length > 0 || toolRejected.length > 0;
+  const contentParsed = hasToolOutputs
+    ? null
+    : parseChatActionsResponse(rawContent, segments, options);
+
+  if (contentParsed) {
+    if (contentParsed.llmRequestedConfirm === true) sawConfirmTrue = true;
+    else if (contentParsed.llmRequestedConfirm === false) sawConfirmFalse = true;
+  }
+
+  const dedupedActions = deduplicateChatActions(
+    hasToolOutputs ? toolActions : contentParsed?.actions || [],
     segments,
     options.joinedVideos || []
   );
+  const dedupedSeek = deduplicateSeekActions(
+    hasToolOutputs ? toolSeek : contentParsed?.seekActions || []
+  );
+  const finalRejected = hasToolOutputs ? toolRejected : contentParsed?.rejectedReasons || [];
 
-  const sanitizedContent = stripLeakedActionJson(contentParsed.cleanReply);
+  const sanitizedContent = stripLeakedActionJson(
+    contentParsed ? contentParsed.cleanReply : rawContent
+  );
   const finalReply = anySignCorrected
-    ? buildFallbackActionReply(dedupedActions, segments, combinedSeek, combinedRejected)
+    ? buildFallbackActionReply(dedupedActions, segments, dedupedSeek, finalRejected)
     : sanitizedContent ||
       toolSummary ||
-      buildFallbackActionReply(dedupedActions, segments, combinedSeek, combinedRejected);
+      buildFallbackActionReply(dedupedActions, segments, dedupedSeek, finalRejected);
 
   const llmRequestedConfirm = sawConfirmTrue ? true : sawConfirmFalse ? false : undefined;
 
   return {
     cleanReply: finalReply,
     actions: dedupedActions,
-    seekActions: combinedSeek,
-    rejectedReasons: combinedRejected,
-    hasUnclosedActionBlock: contentParsed.hasUnclosedActionBlock,
+    seekActions: dedupedSeek,
+    rejectedReasons: finalRejected,
+    hasUnclosedActionBlock: contentParsed
+      ? contentParsed.hasUnclosedActionBlock
+      : UNCLOSED_ACTION_BLOCK_REGEX.test(rawContent),
     llmRequestedConfirm,
   };
 }

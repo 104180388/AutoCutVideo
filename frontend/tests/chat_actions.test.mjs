@@ -222,6 +222,122 @@ describe("parseChatActionsResponse", () => {
     assert.equal(parsedBare.cleanReply, "");
   });
 
+  it("deduplicates merge_segments, split_segment, rename_segment, and delete_segment across tool_calls and legacy content so valid actions never fail on apply", () => {
+    const segments = makeSegments();
+
+    // 1. Model outputs BOTH legacy ```autocut-actions``` in content AND native tool_calls for the same merge_segments
+    const bothMergeMsg = {
+      content:
+        'Gộp đoạn 1 và đoạn 2 nhé?\n```autocut-actions\n[{"type":"merge_segments","fromIndex":1,"toIndex":2}]\n```',
+      tool_calls: [
+        {
+          id: "call_merge_1",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Gộp đoạn 1 và đoạn 2 thành Mở đầu và cài đặt. Bạn xác nhận áp dụng không?",
+              confirm: true,
+              actions: [
+                { type: "merge_segments", fromIndex: 1, toIndex: 2, newTopic: "Mở đầu và cài đặt" },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const parsedBothMerge = parseGroqChatMessage(bothMergeMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedBothMerge.actions.length, 1, "Duplicate merge_segments across content + tool_calls must collapse to 1");
+    assert.equal(parsedBothMerge.actions[0].type, "merge_segments");
+    if (parsedBothMerge.actions[0].type === "merge_segments") {
+      assert.equal(parsedBothMerge.actions[0].newTopic, "Mở đầu và cài đặt");
+    }
+    const appliedMerge = applyChatActions(segments, parsedBothMerge.actions, { totalDuration: 160 });
+    assert.equal(appliedMerge.ok, true, "Deduplicated merge_segments MUST succeed on applyChatActions");
+
+    // 2. Duplicate split_segment, rename_segment, delete_segment inside tool_calls (e.g. parallel tool calls or repeated items)
+    const dupSplitMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_s1",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Tách phân đoạn #2 tại 00:50. Bạn có đồng ý không?",
+              confirm: true,
+              actions: [
+                { type: "split_segment", segmentIndex: 2, splitTime: 50 },
+                { type: "split_segment", segmentIndex: 2, splitTime: 50, firstTopic: "Cài đặt", secondTopic: "Cấu hình" },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const parsedSplit = parseGroqChatMessage(dupSplitMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedSplit.actions.length, 1, "Duplicate split_segment on same target must collapse to 1");
+    if (parsedSplit.actions[0].type === "split_segment") {
+      assert.equal(parsedSplit.actions[0].firstTopic, "Cài đặt");
+      assert.equal(parsedSplit.actions[0].secondTopic, "Cấu hình");
+    }
+    assert.equal(applyChatActions(segments, parsedSplit.actions, { totalDuration: 160 }).ok, true);
+
+    const dupDeleteAndRenameMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_d1",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Đổi tên #1 và xóa #4. Bạn xác nhận không?",
+              confirm: true,
+              actions: [
+                { type: "rename_segment", segmentIndex: 1, newTopic: "Giới thiệu" },
+                { type: "rename_segment", segmentIndex: 1, newTopic: "Giới thiệu AutoCut" },
+                { type: "delete_segment", segmentIndex: 4 },
+                { type: "delete_segment", segmentIndex: 4 },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const parsedDelRename = parseGroqChatMessage(dupDeleteAndRenameMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedDelRename.actions.length, 2, "Distinct targets (#1 rename + #4 delete) stay 2, duplicates removed");
+    assert.equal(applyChatActions(segments, parsedDelRename.actions, { totalDuration: 160 }).ok, true);
+
+    // 3. Distinct targets of same action type MUST NOT be dropped (e.g. rename #1 and rename #2)
+    const distinctRenames = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_r_distinct",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Đổi tên #1 và #2. Bạn xác nhận không?",
+                confirm: true,
+                actions: [
+                  { type: "rename_segment", segmentIndex: 1, newTopic: "Phần A" },
+                  { type: "rename_segment", segmentIndex: 2, newTopic: "Phần B" },
+                ],
+              }),
+            },
+          },
+        ],
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(distinctRenames.actions.length, 2);
+  });
+
   it("reconciles inverted adjust_boundary sign for Vietnamese start/end transfer commands", () => {
     const segments = [
       { id: "s1", topic: "Đoạn 1", start: 0, end: 85.2 },
