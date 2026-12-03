@@ -18,12 +18,16 @@ import {
 } from "lucide-react";
 import {
   applyChatActions,
+  buildSegmentsFingerprint,
+  canUndoAppliedProposal,
   classifyConfirmationIntent,
   describeChatAction,
+  resolveProposalPreviews,
   type ChatActionPreview,
   type ChatTimelineAction,
   type SeekAction,
 } from "@/lib/chatActions";
+import { apiFetch } from "@/lib/http";
 import { formatTime } from "@/lib/utils";
 
 export type ProposalStatus = "pending" | "applied" | "cancelled" | "superseded" | "failed";
@@ -34,10 +38,12 @@ export interface ChatMessage {
   text: string;
   timestamp?: string;
   provider?: string;
+  isWelcome?: boolean;
   proposedActions?: ChatTimelineAction[];
   actionPreviews?: ChatActionPreview[];
   proposalStatus?: ProposalStatus;
   proposalNote?: string;
+  appliedSegmentsFingerprint?: string;
   seekActions?: SeekAction[];
   rejectedReasons?: string[];
 }
@@ -70,6 +76,10 @@ interface AiAssistantChatPanelProps {
 
 const ASSISTANT_LABEL = "Trợ lý AI";
 
+function buildWelcomeMessageText(videoTitle: string, segmentCount: number): string {
+  return `Xin chào! Mình là Trợ lý AI AutoCut. Đã nạp video "${videoTitle || "hiện tại"}" (${segmentCount} phân đoạn). Bạn muốn chỉnh sửa, tóm tắt hay gộp phân đoạn nào?`;
+}
+
 export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
   segments,
   videoTitle,
@@ -91,29 +101,57 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
     {
       id: "msg_1",
       sender: "bot",
-      text: `Xin chào! Mình là Trợ lý AI AutoCut. Mình đã phân tích video "${videoTitle || "hiện tại"}" và chia thành ${segments.length} phân đoạn. Bạn muốn chỉnh sửa, tóm tắt hay gộp phân đoạn nào?`,
+      isWelcome: true,
+      text: buildWelcomeMessageText(videoTitle, segments.length),
       provider: ASSISTANT_LABEL,
     },
   ]);
+
+  const [inputText, setInputText] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const sessionEpochRef = useRef(0);
+  const segmentsRef = useRef(segments);
+  segmentsRef.current = segments;
 
   const prevVideoTitleRef = useRef(videoTitle);
   useEffect(() => {
     if (videoTitle && videoTitle !== prevVideoTitleRef.current) {
       prevVideoTitleRef.current = videoTitle;
+      sessionEpochRef.current += 1;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      setIsLoading(false);
       setMessages([
         {
           id: `msg_${Date.now()}`,
           sender: "bot",
-          text: `Xin chào! Mình là Trợ lý AI AutoCut. Đã nạp video "${videoTitle}" (${segments.length} phân đoạn). Bạn muốn chỉnh sửa, tóm tắt hay gộp phân đoạn nào?`,
+          isWelcome: true,
+          text: buildWelcomeMessageText(videoTitle, segmentsRef.current.length),
           provider: ASSISTANT_LABEL,
         },
       ]);
     }
+  }, [videoTitle]);
+
+  useEffect(() => {
+    const nextText = buildWelcomeMessageText(videoTitle, segments.length);
+    setMessages((prev) => {
+      if (prev.length !== 1 || !prev[0].isWelcome || prev[0].text === nextText) {
+        return prev;
+      }
+      return [{ ...prev[0], text: nextText }];
+    });
   }, [videoTitle, segments.length]);
 
-  const [inputText, setInputText] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    return () => {
+      sessionEpochRef.current += 1;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
 
   // Resizable Chat Panel width (kéo sang trái / sang phải tương tự như thanh Timeline)
   const DEFAULT_WIDTH = 520;
@@ -211,13 +249,16 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
   const lastAppliedMsgId = [...messages]
     .reverse()
     .find((m) => m.proposalStatus === "applied")?.id;
+  const currentSegmentsFingerprint = buildSegmentsFingerprint(segments);
 
   const handleConfirmProposal = (msgId: string) => {
+    if (isLoading) return;
     const target = messages.find((m) => m.id === msgId);
     if (!target || target.proposalStatus !== "pending" || !target.proposedActions?.length) {
       return;
     }
 
+    const frozenPreviews = target.proposedActions.map((act) => describeChatAction(act, segments));
     const result = applyChatActions(segments, target.proposedActions, {
       totalDuration,
       joinedVideos,
@@ -228,13 +269,19 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
       setMessages((prev) =>
         prev.map((m) =>
           m.id === msgId
-            ? { ...m, proposalStatus: "failed", proposalNote: result.reason }
+            ? {
+                ...m,
+                actionPreviews: frozenPreviews,
+                proposalStatus: "failed",
+                proposalNote: result.reason,
+              }
             : m
         )
       );
       return;
     }
 
+    const appliedFingerprint = buildSegmentsFingerprint(result.segments);
     onApplySegments?.(result.segments, {
       action: result.primaryActionType,
       focusSegmentId: result.focusSegmentId,
@@ -244,18 +291,28 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
     setMessages((prev) =>
       prev.map((m) =>
         m.id === msgId
-          ? { ...m, proposalStatus: "applied", proposalNote: result.summary }
+          ? {
+              ...m,
+              actionPreviews: frozenPreviews,
+              proposalStatus: "applied",
+              proposalNote: result.summary,
+              appliedSegmentsFingerprint: appliedFingerprint,
+            }
           : m
       )
     );
   };
 
   const handleCancelProposal = (msgId: string) => {
+    if (isLoading) return;
     setMessages((prev) =>
       prev.map((m) =>
         m.id === msgId && m.proposalStatus === "pending"
           ? {
               ...m,
+              actionPreviews: m.proposedActions
+                ? m.proposedActions.map((act) => describeChatAction(act, segments))
+                : m.actionPreviews,
               proposalStatus: "cancelled",
               proposalNote: "Đã hủy đề xuất. Timeline giữ nguyên.",
             }
@@ -265,7 +322,21 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
   };
 
   const handleUndoProposal = (msgId: string) => {
-    if (!canUndo || !onUndo) return;
+    const target = messages.find((m) => m.id === msgId);
+    if (
+      !onUndo ||
+      !target ||
+      !canUndoAppliedProposal({
+        msgId: target.id,
+        proposalStatus: target.proposalStatus,
+        appliedSegmentsFingerprint: target.appliedSegmentsFingerprint,
+        lastAppliedMsgId,
+        currentSegmentsFingerprint,
+        canUndo,
+      })
+    ) {
+      return;
+    }
     onUndo();
     setMessages((prev) =>
       prev.map((m) =>
@@ -274,6 +345,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
               ...m,
               proposalStatus: "cancelled",
               proposalNote: "Đã hoàn tác thay đổi này.",
+              appliedSegmentsFingerprint: undefined,
             }
           : m
       )
@@ -316,11 +388,17 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
     if (pendingMsg?.proposedActions) {
       const intent = classifyConfirmationIntent(trimmed);
       if (intent === "confirm") {
+        const frozenPreviews = pendingMsg.proposedActions.map((act) =>
+          describeChatAction(act, segments)
+        );
         const result = applyChatActions(segments, pendingMsg.proposedActions, {
           totalDuration,
           joinedVideos,
           sentences,
         });
+        const appliedFingerprint = result.ok
+          ? buildSegmentsFingerprint(result.segments)
+          : undefined;
         if (result.ok) {
           onApplySegments?.(result.segments, {
             action: result.primaryActionType,
@@ -334,8 +412,10 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             m.id === pendingMsg.id
               ? {
                   ...m,
+                  actionPreviews: frozenPreviews,
                   proposalStatus: (result.ok ? "applied" : "failed") as ProposalStatus,
                   proposalNote: result.ok ? result.summary : result.reason,
+                  appliedSegmentsFingerprint: appliedFingerprint,
                 }
               : m
           ),
@@ -353,12 +433,16 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
       }
 
       if (intent === "cancel") {
+        const frozenPreviews = pendingMsg.proposedActions.map((act) =>
+          describeChatAction(act, segments)
+        );
         setInputText("");
         setMessages((prev) => [
           ...prev.map((m) =>
             m.id === pendingMsg.id
               ? {
                   ...m,
+                  actionPreviews: frozenPreviews,
                   proposalStatus: "cancelled" as ProposalStatus,
                   proposalNote: "Đã hủy đề xuất. Timeline giữ nguyên.",
                 }
@@ -376,15 +460,21 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
       }
     }
 
+    const requestEpoch = sessionEpochRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = controller;
+
     const currentHistory = [...messages, userMsg];
     setMessages(currentHistory);
     setInputText("");
     setIsLoading(true);
 
     try {
-      const resp = await fetch("/api/chat", {
+      const resp = await apiFetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           messages: currentHistory.map((m) => {
             let content = m.text;
@@ -417,32 +507,83 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
               start: s.start,
               end: s.end,
             })),
+            joinedVideos:
+              joinedVideos.length > 1
+                ? joinedVideos.map((v) => ({
+                    startOffset: v.startOffset,
+                    endOffset: v.endOffset,
+                  }))
+                : undefined,
           },
         }),
       });
+
+      if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      if (resp.status === 401) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `bot_${Date.now()}`,
+            sender: "bot",
+            text: "⚠️ Phiên đăng nhập đã hết hạn. Bạn vui lòng đăng nhập lại để tiếp tục dùng Trợ lý AI nhé!",
+            provider: "Hệ thống",
+          },
+        ]);
+        return;
+      }
+
+      if (resp.status === 429) {
+        const rateData = (await resp.json().catch(() => ({}))) as { reply?: string; error?: string };
+        if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
+          return;
+        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `bot_${Date.now()}`,
+            sender: "bot",
+            text:
+              rateData.reply ||
+              rateData.error ||
+              "⚠️ Bạn đang gửi yêu cầu quá nhanh. Vui lòng đợi vài giây rồi thử lại nhé!",
+            provider: "Hệ thống",
+          },
+        ]);
+        return;
+      }
 
       if (!resp.ok) {
         throw new Error(`Mã lỗi HTTP: ${resp.status}`);
       }
 
       const data = await resp.json();
+      if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
+        return;
+      }
+
       const botReply = data.reply || "Xin lỗi, hiện tại mình chưa nhận được phản hồi từ mô hình AI.";
       const proposedActions: ChatTimelineAction[] = Array.isArray(data.actions) ? data.actions : [];
       const seekActions: SeekAction[] = Array.isArray(data.seekActions) ? data.seekActions : [];
       const rejectedReasons: string[] = Array.isArray(data.rejectedReasons) ? data.rejectedReasons : [];
-      const actionPreviews = proposedActions.map((act) => describeChatAction(act, segments));
 
       // Mọi yêu cầu chỉnh sửa phân đoạn luôn dừng ở trạng thái chờ xác nhận trước khi thực sự thay đổi timeline
       const nextStatus: ProposalStatus | undefined =
         proposedActions.length > 0 ? "pending" : undefined;
 
       setMessages((prev) => {
+        const latestSegments = segmentsRef.current;
         const updatedPrev =
           proposedActions.length > 0
             ? prev.map((m) =>
                 m.proposalStatus === "pending"
                   ? {
                       ...m,
+                      actionPreviews: m.proposedActions
+                        ? m.proposedActions.map((act) => describeChatAction(act, latestSegments))
+                        : m.actionPreviews,
                       proposalStatus: "superseded" as ProposalStatus,
                       proposalNote: "Đã được thay thế bởi thao tác mới bên dưới.",
                     }
@@ -458,7 +599,6 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             text: botReply,
             provider: data.provider || ASSISTANT_LABEL,
             proposedActions: proposedActions.length > 0 ? proposedActions : undefined,
-            actionPreviews: actionPreviews.length > 0 ? actionPreviews : undefined,
             proposalStatus: nextStatus,
             seekActions: seekActions.length > 0 ? seekActions : undefined,
             rejectedReasons: rejectedReasons.length > 0 ? rejectedReasons : undefined,
@@ -466,6 +606,9 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
         ];
       });
     } catch {
+      if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
+        return;
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -476,7 +619,12 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
         },
       ]);
     } finally {
-      setIsLoading(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (requestEpoch === sessionEpochRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -690,8 +838,11 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
                     </div>
 
                     <div className="space-y-2">
-                      {(msg.actionPreviews ||
-                        msg.proposedActions.map((act) => describeChatAction(act, segments))
+                      {resolveProposalPreviews(
+                        msg.proposedActions,
+                        segments,
+                        msg.proposalStatus,
+                        msg.actionPreviews
                       ).map((preview, pIdx) => (
                         <div
                           key={pIdx}
@@ -727,7 +878,8 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => handleConfirmProposal(msg.id)}
-                          className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition cursor-pointer"
+                          disabled={isLoading}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>Xác nhận thực hiện</span>
@@ -735,7 +887,8 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => handleCancelProposal(msg.id)}
-                          className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-white/10 dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/15 transition cursor-pointer"
+                          disabled={isLoading}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-white/10 dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/15 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <X className="w-3.5 h-3.5" />
                           <span>Hủy</span>
@@ -746,9 +899,14 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
                       </div>
                     )}
 
-                    {msg.proposalStatus === "applied" &&
-                      msg.id === lastAppliedMsgId &&
-                      canUndo &&
+                    {canUndoAppliedProposal({
+                      msgId: msg.id,
+                      proposalStatus: msg.proposalStatus,
+                      appliedSegmentsFingerprint: msg.appliedSegmentsFingerprint,
+                      lastAppliedMsgId,
+                      currentSegmentsFingerprint,
+                      canUndo,
+                    }) &&
                       onUndo && (
                         <div className="pt-0.5">
                           <button

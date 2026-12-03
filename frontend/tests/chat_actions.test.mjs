@@ -6,10 +6,13 @@ import {
   TIMELINE_ACTIONS_TOOL,
   applyChatActions,
   buildChatSystemPrompt,
+  buildSegmentsFingerprint,
+  canUndoAppliedProposal,
   classifyConfirmationIntent,
   describeChatAction,
   parseChatActionsResponse,
   parseGroqChatMessage,
+  resolveProposalPreviews,
   selectRelevantTranscript,
   shouldRequireConfirmation,
 } from "../src/lib/chatActions.ts";
@@ -338,6 +341,393 @@ describe("parseChatActionsResponse", () => {
     assert.equal(distinctRenames.actions.length, 2);
   });
 
+  it("flags malformed/truncated tool_calls and unclosed json action fences instead of silently swallowing them", () => {
+    const segments = makeSegments();
+
+    // 1. Truncated JSON inside tool_calls (e.g. hit max_tokens mid-tool call) alongside prose promise
+    const truncatedToolMsg = {
+      content: "Mình sẽ gộp phân đoạn #1 và #2 thành một đoạn nhé.",
+      tool_calls: [
+        {
+          id: "call_trunc_1",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: '{"summary":"Gộp đoạn 1 và 2","confirm":true,"actions":[{"type":"merge_segments","fromIndex":1',
+          },
+        },
+      ],
+    };
+    const parsedTrunc = parseGroqChatMessage(truncatedToolMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedTrunc.actions.length, 0);
+    assert.equal(parsedTrunc.hasMalformedToolCall, true);
+
+    // 2. Empty tool_calls arguments string must also be flagged as malformed
+    const emptyArgsMsg = {
+      content: "Mình đang thực hiện thao tác.",
+      tool_calls: [
+        {
+          id: "call_empty_1",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: "   ",
+          },
+        },
+      ],
+    };
+    const parsedEmpty = parseGroqChatMessage(emptyArgsMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedEmpty.hasMalformedToolCall, true);
+
+    // 3. Valid tool call must have hasMalformedToolCall === false
+    const validToolMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_ok_1",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Gộp đoạn #1 và #2. Bạn xác nhận không?",
+              confirm: true,
+              actions: [{ type: "merge_segments", fromIndex: 1, toIndex: 2, newTopic: "Mở đầu và cài đặt" }],
+            }),
+          },
+        },
+      ],
+    };
+    const parsedValid = parseGroqChatMessage(validToolMsg, segments, { totalDuration: 160 });
+    assert.equal(parsedValid.hasMalformedToolCall, false);
+    assert.equal(parsedValid.actions.length, 1);
+
+    // 4. Unclosed ```json action block in content must flag hasUnclosedActionBlock
+    const unclosedJsonAction = parseGroqChatMessage(
+      {
+        content: 'Mình sẽ dời mốc #2.\n```json\n[{"type":"adjust_boundary","segmentIndex":2,"edge":"end"',
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(unclosedJsonAction.hasUnclosedActionBlock, true);
+
+    // 5. Closed ```autocut-actions``` block with malformed JSON must ALSO flag hasMalformedToolCall so route.ts falls back
+    const malformedClosedBlock = parseGroqChatMessage(
+      {
+        content: "Mình sẽ gộp đoạn 1 và 2 nhé.\n```autocut-actions\n{not valid json\n```",
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(malformedClosedBlock.actions.length, 0);
+    assert.equal(malformedClosedBlock.hasMalformedToolCall, true);
+
+    // 6. Valid JSON in tool_calls but invalid action type / unknown tool name / confirm:true with empty actions
+    // must ALL flag hasMalformedToolCall so model never promises without showing a card
+    const unknownActionType = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_bad_type",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Mình sẽ gộp đoạn 1 và 2 nhé?",
+                confirm: true,
+                actions: [{ type: "merge", fromIndex: 1, toIndex: 2 }],
+              }),
+            },
+          },
+        ],
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(unknownActionType.actions.length, 0);
+    assert.equal(unknownActionType.hasMalformedToolCall, true);
+
+    const unknownToolName = parseGroqChatMessage(
+      {
+        content: "Mình sẽ xóa đoạn 4 nhé.",
+        tool_calls: [
+          {
+            id: "call_bad_fn",
+            type: "function",
+            function: {
+              name: "remove_clip",
+              arguments: JSON.stringify({ segmentIndex: 4 }),
+            },
+          },
+        ],
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(unknownToolName.actions.length, 0);
+    assert.equal(unknownToolName.hasMalformedToolCall, true);
+
+    const emptyConfirmActions = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_empty_actions",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Mình sẽ gộp đoạn 1 và 2 nhé?",
+                confirm: true,
+                actions: [],
+              }),
+            },
+          },
+        ],
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(emptyConfirmActions.actions.length, 0);
+    assert.equal(emptyConfirmActions.hasMalformedToolCall, true);
+  });
+
+  it("preserves syncNeighbor=false when deduplicating identical same-segment adjust_boundary actions", () => {
+    const segments = makeSegments();
+
+    // Duplicate on SAME segment & SAME edge with syncNeighbor: false must keep syncNeighbor: false
+    const dupSameEdge = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_same_edge",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Cắt bỏ 5s đầu đoạn #2 mà không kéo đoạn #1. Bạn xác nhận không?",
+                confirm: true,
+                actions: [
+                  { type: "adjust_boundary", segmentIndex: 2, edge: "start", deltaSeconds: 5, syncNeighbor: false },
+                  { type: "adjust_boundary", segmentIndex: 2, edge: "start", newTime: 35, syncNeighbor: false },
+                ],
+              }),
+            },
+          },
+        ],
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(dupSameEdge.actions.length, 1);
+    assert.equal(dupSameEdge.actions[0].type, "adjust_boundary");
+    if (dupSameEdge.actions[0].type === "adjust_boundary") {
+      assert.equal(dupSameEdge.actions[0].syncNeighbor, false);
+    }
+
+    // Twin pair across contiguous neighbor boundary (#2.end + #3.start) SHOULD enable syncNeighbor: true
+    const twinPair = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_twin_pair",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Dời ranh giới chung giữa #2 và #3 về 01:08. Bạn xác nhận không?",
+                confirm: true,
+                actions: [
+                  { type: "adjust_boundary", segmentIndex: 2, edge: "end", newTime: 68, syncNeighbor: false },
+                  { type: "adjust_boundary", segmentIndex: 3, edge: "start", newTime: 68, syncNeighbor: false },
+                ],
+              }),
+            },
+          },
+        ],
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(twinPair.actions.length, 1);
+    if (twinPair.actions[0].type === "adjust_boundary") {
+      assert.equal(twinPair.actions[0].syncNeighbor, true);
+    }
+  });
+
+  it("enforces joinedVideos boundaries even when segments omit videoIndex and clamps adjust_boundary inside its source video", () => {
+    const joinedVideos = [
+      { startOffset: 0, endOffset: 70 },
+      { startOffset: 70, endOffset: 160 },
+    ];
+    // Segments WITHOUT explicit videoIndex field: #1(0..30), #2(30..70) in video 1; #3(70..120), #4(120..160) in video 2
+    const segmentsWithoutVideoIndex = makeSegments().map(({ id, topic, start, end }) => ({
+      id,
+      topic,
+      start,
+      end,
+    }));
+
+    // 1. Cross-video merge (#2 and #3) must be rejected using joinedVideos offsets
+    const crossMerge = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_cross_merge",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Gộp #2 và #3",
+                confirm: true,
+                actions: [{ type: "merge_segments", fromIndex: 2, toIndex: 3 }],
+              }),
+            },
+          },
+        ],
+      },
+      segmentsWithoutVideoIndex,
+      { totalDuration: 160, joinedVideos }
+    );
+    assert.equal(crossMerge.actions.length, 0);
+    assert.match(crossMerge.rejectedReasons[0] || "", /hai video khác nhau/i);
+
+    // 2. Extending #2.end beyond video 1's endOffset (70s -> 85s) when gap exists at start of video 2 must be rejected
+    const withVideo2Gap = [
+      { id: "seg_1", topic: "Video 1 - Mở đầu", start: 0, end: 30 },
+      { id: "seg_2", topic: "Video 1 - Cuối", start: 30, end: 70 },
+      { id: "seg_4", topic: "Video 2 - Sau khi xóa đoạn đầu", start: 100, end: 160 },
+    ];
+    const overflowClip = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_overflow_clip",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Kéo dài #2 đến 85s",
+                confirm: true,
+                actions: [{ type: "adjust_boundary", segmentIndex: 2, edge: "end", newTime: 85, syncNeighbor: false }],
+              }),
+            },
+          },
+        ],
+      },
+      withVideo2Gap,
+      { totalDuration: 160, joinedVideos }
+    );
+    assert.equal(overflowClip.actions.length, 0);
+    assert.match(overflowClip.rejectedReasons[0] || "", /phạm vi video/i);
+  });
+
+  it("validates multi-action batches sequentially so conflicting follow-up actions are rejected before confirmation", () => {
+    const segments = makeSegments();
+
+    // 1. [merge(#1,#2), delete(#2)]: seg_2 disappears after merge, so delete(#2) must be filtered out on parse
+    const conflictBatch = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_seq_1",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Gộp #1 và #2 rồi xóa #2.",
+                confirm: true,
+                actions: [
+                  { type: "merge_segments", fromIndex: 1, toIndex: 2, newTopic: "Mở đầu và cài đặt" },
+                  { type: "delete_segment", segmentIndex: 2 },
+                ],
+              }),
+            },
+          },
+        ],
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(conflictBatch.actions.length, 1);
+    assert.equal(conflictBatch.actions[0].type, "merge_segments");
+    assert.equal(conflictBatch.rejectedReasons.length, 1);
+    assert.equal(applyChatActions(segments, conflictBatch.actions, { totalDuration: 160 }).ok, true);
+
+    // 2. [delete(#1), delete(#2)] on a 2-segment timeline: 2nd delete would leave 0 segments -> rejected at parse time
+    const twoSegs = segments.slice(0, 2);
+    const deleteAllBatch = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_seq_2",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Xóa cả #1 và #2.",
+                confirm: true,
+                actions: [
+                  { type: "delete_segment", segmentIndex: 1 },
+                  { type: "delete_segment", segmentIndex: 2 },
+                ],
+              }),
+            },
+          },
+        ],
+      },
+      twoSegs,
+      { totalDuration: 70 }
+    );
+    assert.equal(deleteAllBatch.actions.length, 1);
+    assert.equal(deleteAllBatch.rejectedReasons.length, 1);
+    const appliedTwo = applyChatActions(twoSegs, deleteAllBatch.actions, { totalDuration: 70 });
+    assert.equal(appliedTwo.ok, true);
+    if (appliedTwo.ok) {
+      assert.equal(appliedTwo.segments.length, 1);
+    }
+
+    // 3. Valid independent multi-action batch [merge(#1,#2), delete(#4)] MUST keep both actions and succeed on apply
+    const validBatch = parseGroqChatMessage(
+      {
+        content: null,
+        tool_calls: [
+          {
+            id: "call_seq_3",
+            type: "function",
+            function: {
+              name: "timeline_actions",
+              arguments: JSON.stringify({
+                summary: "Gộp #1 và #2 đồng thời xóa #4.",
+                confirm: true,
+                actions: [
+                  { type: "merge_segments", fromIndex: 1, toIndex: 2, newTopic: "Mở đầu và cài đặt" },
+                  { type: "delete_segment", segmentIndex: 4 },
+                ],
+              }),
+            },
+          },
+        ],
+      },
+      segments,
+      { totalDuration: 160 }
+    );
+    assert.equal(validBatch.actions.length, 2);
+    assert.equal(validBatch.rejectedReasons.length, 0);
+    const appliedValid = applyChatActions(segments, validBatch.actions, { totalDuration: 160 });
+    assert.equal(appliedValid.ok, true);
+    if (appliedValid.ok) {
+      assert.equal(appliedValid.segments.length, 2);
+    }
+  });
+
   it("reconciles inverted adjust_boundary sign for Vietnamese start/end transfer commands", () => {
     const segments = [
       { id: "s1", topic: "Đoạn 1", start: 0, end: 85.2 },
@@ -487,6 +877,163 @@ describe("parseChatActionsResponse", () => {
     if (res4.actions[0].type === "adjust_boundary") {
       assert.equal(res4.actions[0].deltaSeconds, 1);
     }
+
+    // Case 5 (Phase 3 #12): Extending START of segment #5 ("kéo dài đầu phân đoạn 5 thêm 3 giây")
+    // Correct sign is -3 (start 351.2 -> 348.2). If LLM mistakenly outputs +3, guard must invert to -3.
+    const extendStartMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_ext_start",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Kéo dài đầu phân đoạn 5 thêm 3 giây.",
+              confirm: true,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 5, edge: "start", deltaSeconds: 3, syncNeighbor: true },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const resExtStart = parseGroqChatMessage(extendStartMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "kéo dài đầu phân đoạn 5 thêm 3 giây",
+    });
+    assert.equal(resExtStart.actions.length, 1);
+    if (resExtStart.actions[0].type === "adjust_boundary") {
+      assert.equal(resExtStart.actions[0].deltaSeconds, -3);
+    }
+
+    // Case 6 (Phase 3 #12): Adding time to END of segment #4 ("thêm 2 giây vào cuối đoạn 4")
+    // Correct sign is +2 (end 351.2 -> 353.2). If LLM mistakenly outputs -2, guard must invert to +2.
+    const extendEndMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_ext_end",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Thêm 2 giây vào cuối đoạn 4.",
+              confirm: true,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 4, edge: "end", deltaSeconds: -2, syncNeighbor: true },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const resExtEnd = parseGroqChatMessage(extendEndMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "thêm 2 giây vào cuối đoạn 4",
+    });
+    assert.equal(resExtEnd.actions.length, 1);
+    if (resExtEnd.actions[0].type === "adjust_boundary") {
+      assert.equal(resExtEnd.actions[0].deltaSeconds, 2);
+    }
+
+    // Case 7 (Phase 3 #12): Vietnamese number words > 10 ("mười lăm giây", "hai mươi giây")
+    const vnWordOverTenMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_vn_15",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Cắt 15 giây đầu phân đoạn 5.",
+              confirm: true,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 5, edge: "start", deltaSeconds: -15, syncNeighbor: true },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const resVn15 = parseGroqChatMessage(vnWordOverTenMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "cắt mười lăm giây đầu phân đoạn 5 ghép vào cuối phân đoạn 4",
+    });
+    assert.equal(resVn15.actions.length, 1);
+    if (resVn15.actions[0].type === "adjust_boundary") {
+      assert.equal(resVn15.actions[0].deltaSeconds, 15);
+    }
+
+    // Case 8 (Phase 3 #12): Ambiguous extend without đầu/cuối ("kéo dài phân đoạn 4 thêm 2 giây") -> do NOT override
+    const ambiguousExtendMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_ambig",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Kéo dài cuối phân đoạn 4 thêm 2 giây.",
+              confirm: true,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 4, edge: "end", deltaSeconds: 2, syncNeighbor: true },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const resAmbig = parseGroqChatMessage(ambiguousExtendMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "kéo dài phân đoạn 4 thêm 2 giây",
+    });
+    assert.equal(resAmbig.actions.length, 1);
+    if (resAmbig.actions[0].type === "adjust_boundary") {
+      assert.equal(resAmbig.actions[0].deltaSeconds, 2);
+    }
+
+    // Case 9: Extending into contiguous neighbor with LLM mistakenly setting syncNeighbor:false
+    // MUST enable syncNeighbor:true unless user explicitly forbade touching neighbor
+    const extendNoSyncMsg = {
+      content: null,
+      tool_calls: [
+        {
+          id: "call_ext_nosync",
+          type: "function",
+          function: {
+            name: "timeline_actions",
+            arguments: JSON.stringify({
+              summary: "Kéo dài đầu phân đoạn 5 thêm 3 giây.",
+              confirm: true,
+              actions: [
+                { type: "adjust_boundary", segmentIndex: 5, edge: "start", deltaSeconds: -3, syncNeighbor: false },
+              ],
+            }),
+          },
+        },
+      ],
+    };
+    const resExtAutoSync = parseGroqChatMessage(extendNoSyncMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "kéo dài đầu phân đoạn 5 thêm 3 giây",
+    });
+    assert.equal(resExtAutoSync.actions.length, 1, "Extend into contiguous neighbor must auto-sync instead of rejecting as overlap");
+    if (resExtAutoSync.actions[0].type === "adjust_boundary") {
+      assert.equal(resExtAutoSync.actions[0].deltaSeconds, -3);
+      assert.equal(resExtAutoSync.actions[0].syncNeighbor, true);
+    }
+
+    // Explicit opt-out ("không kéo đoạn 4") must respect syncNeighbor:false (and thus reject overlap)
+    const resExtForbidSync = parseGroqChatMessage(extendNoSyncMsg, segments, {
+      totalDuration: 442.6,
+      userQuery: "kéo dài đầu phân đoạn 5 thêm 3 giây nhưng không kéo đoạn 4",
+    });
+    assert.equal(resExtForbidSync.actions.length, 0);
+    assert.match(resExtForbidSync.rejectedReasons[0] || "", /chồng lấn/i);
   });
 
   it("rejects non-adjacent merge, deleted-gap merge, and cross-video merge with clear Vietnamese reasons", () => {
@@ -525,24 +1072,77 @@ describe("parseChatActionsResponse", () => {
 });
 
 describe("classifyConfirmationIntent", () => {
-  it("recognizes short Vietnamese and English confirmations", () => {
-    for (const phrase of ["ok", "OK!", "Đồng ý", "xác nhận.", "áp dụng", "làm đi", "chốt", "yes", "confirm"]) {
+  it("recognizes short and natural Vietnamese/English confirmations with polite particles", () => {
+    for (const phrase of [
+      "ok",
+      "OK!",
+      "Đồng ý",
+      "xác nhận.",
+      "áp dụng",
+      "làm đi",
+      "chốt",
+      "yes",
+      "confirm",
+      "ok bạn",
+      "ok nhé",
+      "ừ làm đi",
+      "ừm đồng ý nhé",
+      "đồng ý nha",
+      "áp dụng giúp mình nhé",
+      "chốt luôn đi",
+      "dạ làm đi ạ",
+      "vâng xác nhận giúp tôi",
+      "yes please",
+      "đúng nhé",
+      "đúng ạ",
+      "dạ ạ",
+      "ừ đúng rồi bạn",
+    ]) {
       assert.equal(classifyConfirmationIntent(phrase), "confirm", `Expected confirm for "${phrase}"`);
     }
   });
 
-  it("recognizes short cancellations", () => {
-    for (const phrase of ["hủy", "huỷ!", "không", "thôi", "bỏ qua", "cancel", "no"]) {
+  it("recognizes short and natural cancellations with polite particles", () => {
+    for (const phrase of [
+      "hủy",
+      "huỷ!",
+      "không",
+      "thôi",
+      "bỏ qua",
+      "cancel",
+      "no",
+      "hủy nhé",
+      "hủy giúp mình",
+      "thôi bỏ đi",
+      "thôi không cần đâu",
+      "không cần đâu bạn",
+      "không đồng ý",
+      "không đồng ý nhé",
+      "đừng làm nữa",
+      "giữ nguyên đi",
+      "no thanks",
+      "dừng nhé",
+      "bỏ nhé",
+      "bỏ nha",
+      "thôi bỏ nhé",
+    ]) {
       assert.equal(classifyConfirmationIntent(phrase), "cancel", `Expected cancel for "${phrase}"`);
     }
   });
 
-  it("returns other when user gives modified instructions or asks follow-up questions", () => {
+  it("returns other when user gives modified instructions, conditions, or asks follow-up questions", () => {
     for (const phrase of [
       "ok nhưng đổi tên thành Mở đầu nhé",
+      "ừ nhưng lùi 2 giây thôi",
       "không, gộp đoạn 1 và 2 đi",
       "tại sao lại gộp hai đoạn này?",
       "lùi 2 giây thôi",
+      "hủy đoạn 2 đi",
+      "thôi xóa đoạn 3 giúp mình",
+      "ok gộp thêm đoạn 4 nhé",
+      "đồng ý không?",
+      "xác nhận lại xem đoạn 3 nói gì?",
+      "dung nhe",
     ]) {
       assert.equal(classifyConfirmationIntent(phrase), "other", `Expected other for "${phrase}"`);
     }
@@ -783,6 +1383,87 @@ describe("applyChatActions", () => {
     assert.equal(deleteLast.actions.length, 0);
     assert.match(deleteLast.rejectedReasons[0], /duy nhất|ít nhất 1/i);
   });
+
+  it("preserves single part without splitting into _Phan1/_Phan2 when merging, renaming, or adjusting >7min segments", () => {
+    const longSegments = [
+      {
+        id: "long_1",
+        section_no: 1,
+        section: "01_NoiDung",
+        topic_no: 1,
+        topic: "Phần lý thuyết 1",
+        slug: "phan-ly-thuyet-1",
+        start_id: "S0001",
+        end_id: "S0050",
+        start: 0,
+        end: 250,
+        parts: [{ part: 1, start: 0, end: 250, file: "01_NoiDung/01_phan-ly-thuyet-1.mp4" }],
+      },
+      {
+        id: "long_2",
+        section_no: 1,
+        section: "01_NoiDung",
+        topic_no: 2,
+        topic: "Phần lý thuyết 2",
+        slug: "phan-ly-thuyet-2",
+        start_id: "S0051",
+        end_id: "S0100",
+        start: 250,
+        end: 500,
+        parts: [{ part: 1, start: 250, end: 500, file: "01_NoiDung/02_phan-ly-thuyet-2.mp4" }],
+      },
+      {
+        id: "long_3",
+        section_no: 2,
+        section: "02_ThucHanh",
+        topic_no: 3,
+        topic: "Thực hành nhanh",
+        slug: "thuc-hanh-nhanh",
+        start_id: "S0101",
+        end_id: "S0120",
+        start: 500,
+        end: 560,
+        parts: [{ part: 1, start: 500, end: 560, file: "02_ThucHanh/03_thuc-hanh-nhanh.mp4" }],
+      },
+    ];
+
+    // 1. Merge #1 + #2 (500s > 420s) WITH newTopic must stay 1 single part
+    const mergeRes = applyChatActions(
+      longSegments,
+      [{ type: "merge_segments", segmentIds: ["long_1", "long_2"], fromIndex: 1, toIndex: 2, newTopic: "Tổng hợp lý thuyết nền tảng" }],
+      { totalDuration: 560 }
+    );
+    assert.equal(mergeRes.ok, true);
+    if (!mergeRes.ok) return;
+    assert.equal(mergeRes.segments[0].parts.length, 1, "Merged >420s clip with newTopic must keep 1 single part");
+    assert.equal(mergeRes.segments[0].parts[0].start, 0);
+    assert.equal(mergeRes.segments[0].parts[0].end, 500);
+    assert.equal(mergeRes.segments[0].parts[0].file.includes("_Phan"), false);
+    assert.match(mergeRes.segments[0].parts[0].file, /tong-hop-ly-thuyet-nen-tang\.mp4$/);
+
+    // 2. Rename that merged 500s segment must still stay 1 single part
+    const renameRes = applyChatActions(
+      mergeRes.segments,
+      [{ type: "rename_segment", segmentId: "long_1", segmentIndex: 1, newTopic: "Toàn bộ lý thuyết" }],
+      { totalDuration: 560 }
+    );
+    assert.equal(renameRes.ok, true);
+    if (!renameRes.ok) return;
+    assert.equal(renameRes.segments[0].parts.length, 1, "Renaming single-part >420s segment must keep 1 single part");
+    assert.equal(renameRes.segments[0].parts[0].file.includes("_Phan"), false);
+
+    // 3. Adjust boundary on that 500s segment (500s -> 495s > 420s) must still stay 1 single part
+    const adjustRes = applyChatActions(
+      renameRes.segments,
+      [{ type: "adjust_boundary", segmentId: "long_1", segmentIndex: 1, edge: "end", deltaSeconds: -5, syncNeighbor: true }],
+      { totalDuration: 560 }
+    );
+    assert.equal(adjustRes.ok, true);
+    if (!adjustRes.ok) return;
+    assert.equal(adjustRes.segments[0].parts.length, 1, "Adjusting single-part >420s segment must keep 1 single part");
+    assert.equal(adjustRes.segments[0].parts[0].end, 495);
+    assert.equal(adjustRes.segments[0].parts[0].file.includes("_Phan"), false);
+  });
 });
 
 describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt", () => {
@@ -866,6 +1547,22 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     assert.match(prompt, /ĐẶT TÊN KHI GỘP/i);
     assert.match(prompt, /deltaSeconds:\s*\+?1/i);
     assert.match(prompt, /deltaSeconds:\s*-3/i);
+
+    // Multi-video prompt must infer [V1]/[V2] tags from joinedVideos even when segments omit videoIndex
+    const multiVideoPrompt = buildChatSystemPrompt(
+      {
+        videoTitle: "Merged.mp4",
+        totalDuration: 160,
+        segments: makeSegments().map(({ id, topic, start, end }) => ({ id, topic, start, end })),
+        joinedVideos: [
+          { startOffset: 0, endOffset: 70 },
+          { startOffset: 70, endOffset: 160 },
+        ],
+      },
+      "gộp đoạn 2 và 3"
+    );
+    assert.match(multiVideoPrompt, /#2 \[30\.0s -> 70\.0s\] \(00:30-01:10\) \[V1\]/);
+    assert.match(multiVideoPrompt, /#3 \[70\.0s -> 120\.0s\] \(01:10-02:00\) \[V2\]/);
   });
 
   it("buildChatSystemPrompt uses a compact transcript budget for direct timeline edit commands to stay under Groq TPM", () => {
@@ -883,8 +1580,16 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     const match = editPrompt.match(/\((\d+)\/40 câu thoại\)/);
     assert.ok(match, "Expected transcript count summary in prompt");
     assert.ok(
-      Number(match[1]) <= 8,
-      `Timeline edit commands should send <= 8 transcript sentences to save Groq TPM, got ${match[1]}`
+      Number(match[1]) <= 6,
+      `Timeline edit commands should send <= 6 transcript sentences to stay comfortably under Groq TPM, got ${match[1]}`
+    );
+
+    // Phase 4 #13a: combined static tool schema + system prompt overhead must stay compact (< 3800 chars)
+    const toolSchemaChars = JSON.stringify(TIMELINE_ACTIONS_TOOL).length;
+    const basePromptChars = buildChatSystemPrompt(undefined, "").length;
+    assert.ok(
+      toolSchemaChars + basePromptChars < 3800,
+      `Expected compact base prompt + tool schema (< 3800 chars), got ${toolSchemaChars + basePromptChars}`
     );
   });
 
@@ -899,24 +1604,177 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     assert.match(routeSrc, /buildChatSystemPrompt/);
     assert.match(routeSrc, /parseGroqChatMessage/);
     assert.match(routeSrc, /userQuery:\s*latestUserQuery/);
+    assert.match(routeSrc, /joinedVideos:\s*videoContext\?\.joinedVideos/);
+    assert.match(routeSrc, /hasMalformedToolCall/);
+    assert.match(routeSrc, /CHAT-MALFORMED_TOOL_CALL/);
+    assert.match(routeSrc, /AbortSignal\.timeout/);
+    assert.match(routeSrc, /verifyChatAuthToken/);
+    assert.match(routeSrc, /isValidJwtSecret/);
+    assert.match(routeSrc, /sanitizeChatRequestBody/);
+    assert.match(routeSrc, /SlidingWindowRateLimiter/);
     assert.match(routeSrc, /TIMELINE_ACTIONS_TOOL/);
     assert.match(routeSrc, /tool_choice:\s*"auto"/);
     assert.match(routeSrc, /shouldRequireConfirmation/);
-    assert.match(routeSrc, /messages\.slice\(-6\)/);
     assert.doesNotMatch(routeSrc, /parsed\.cleanReply \|\| reply/);
     assert.doesNotMatch(routeSrc, /transcript\.slice\(0,\s*15\)/);
     assert.doesNotMatch(routeSrc, /generativelanguage\.googleapis\.com|api\.openai\.com|api\.anthropic\.com/);
 
     assert.doesNotMatch(panelSrc, /Xác nhận gộp #2 & #3/);
     assert.doesNotMatch(panelSrc, /AI_MODELS|selectedModel|isModelDropdownOpen|Chọn mô hình AI/);
+    assert.match(panelSrc, /apiFetch\("\/api\/chat"/);
+    // Guard against 429 post-await race condition when switching videos
+    assert.match(
+      panelSrc,
+      /resp\.status === 429[\s\S]*?await resp\.json\(\)[\s\S]*?requestEpoch !== sessionEpochRef\.current/
+    );
     assert.match(panelSrc, /applyChatActions/);
     assert.match(panelSrc, /classifyConfirmationIntent/);
     assert.match(panelSrc, /Xác nhận thực hiện/);
+    assert.match(panelSrc, /joinedVideos:/);
+    // Phase 2 UI safety wiring: AbortController + session epoch (#4), fingerprint-guarded Undo (#9), live pending previews (#10), dynamic welcome sync (#13c)
+    assert.match(panelSrc, /abortControllerRef/);
+    assert.match(panelSrc, /sessionEpochRef/);
+    assert.match(panelSrc, /new AbortController\(\)/);
+    assert.match(panelSrc, /signal:\s*controller\.signal/);
+    assert.match(panelSrc, /buildSegmentsFingerprint/);
+    assert.match(panelSrc, /canUndoAppliedProposal/);
+    assert.match(panelSrc, /resolveProposalPreviews/);
+    assert.match(panelSrc, /isWelcome/);
+    // Pending proposal Confirm & Cancel buttons must be disabled while an AI request is in flight
+    assert.match(
+      panelSrc,
+      /onClick=\{\(\) => handleConfirmProposal\(msg\.id\)\}[\s\S]{0,120}?disabled=\{isLoading\}/
+    );
+    assert.match(
+      panelSrc,
+      /onClick=\{\(\) => handleCancelProposal\(msg\.id\)\}[\s\S]{0,120}?disabled=\{isLoading\}/
+    );
     // Updated spec: frontend must never auto-apply proposed segment edits before explicit user confirmation
     assert.doesNotMatch(panelSrc, /if\s*\(\s*proposedActions\.length\s*>\s*0\s*&&\s*!requiresConfirmation\s*\)/);
 
     assert.match(pageSrc, /onApplySegments=\{handleApplyChatSegments\}/);
     assert.match(pageSrc, /onUndo=\{handleUndo\}/);
     assert.match(pageSrc, /onSeek=\{handleSeek\}/);
+  });
+
+  it("canUndoAppliedProposal disables chat card Undo as soon as manual edits or Ctrl+Z change timeline segments", () => {
+    const original = makeSegments();
+    const res = applyChatActions(
+      original,
+      [{ type: "rename_segment", segmentId: "seg_1", segmentIndex: 1, newTopic: "Mở đầu mới" }],
+      { totalDuration: 160 }
+    );
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+
+    const appliedFp = buildSegmentsFingerprint(res.segments);
+
+    // Immediately after apply: matches current timeline -> Undo is safe
+    assert.equal(
+      canUndoAppliedProposal({
+        msgId: "bot_2",
+        proposalStatus: "applied",
+        appliedSegmentsFingerprint: appliedFp,
+        lastAppliedMsgId: "bot_2",
+        currentSegmentsFingerprint: buildSegmentsFingerprint(res.segments),
+        canUndo: true,
+      }),
+      true
+    );
+
+    // After user manually drags a boundary on timeline -> fingerprint diverges -> Undo on chat card MUST be disabled
+    const afterManualDrag = res.segments.map((s, idx) => (idx === 1 ? { ...s, end: 72 } : s));
+    assert.equal(
+      canUndoAppliedProposal({
+        msgId: "bot_2",
+        proposalStatus: "applied",
+        appliedSegmentsFingerprint: appliedFp,
+        lastAppliedMsgId: "bot_2",
+        currentSegmentsFingerprint: buildSegmentsFingerprint(afterManualDrag),
+        canUndo: true,
+      }),
+      false
+    );
+
+    // After user already pressed Ctrl+Z on timeline (reverted to original) -> Undo on chat card MUST be disabled
+    assert.equal(
+      canUndoAppliedProposal({
+        msgId: "bot_2",
+        proposalStatus: "applied",
+        appliedSegmentsFingerprint: appliedFp,
+        lastAppliedMsgId: "bot_2",
+        currentSegmentsFingerprint: buildSegmentsFingerprint(original),
+        canUndo: true,
+      }),
+      false
+    );
+
+    // Older applied card (not lastAppliedMsgId) or canUndo=false -> MUST be disabled
+    assert.equal(
+      canUndoAppliedProposal({
+        msgId: "bot_1",
+        proposalStatus: "applied",
+        appliedSegmentsFingerprint: appliedFp,
+        lastAppliedMsgId: "bot_2",
+        currentSegmentsFingerprint: appliedFp,
+        canUndo: true,
+      }),
+      false
+    );
+    assert.equal(
+      canUndoAppliedProposal({
+        msgId: "bot_2",
+        proposalStatus: "applied",
+        appliedSegmentsFingerprint: appliedFp,
+        lastAppliedMsgId: "bot_2",
+        currentSegmentsFingerprint: appliedFp,
+        canUndo: false,
+      }),
+      false
+    );
+  });
+
+  it("resolveProposalPreviews computes live previews while pending and keeps frozen snapshot after applied/cancelled", () => {
+    const initialSegments = makeSegments();
+    const actions = [
+      {
+        type: "adjust_boundary",
+        segmentId: "seg_2",
+        segmentIndex: 2,
+        edge: "end",
+        deltaSeconds: -2,
+        syncNeighbor: true,
+      },
+    ];
+    const initialSnapshot = actions.map((act) => describeChatAction(act, initialSegments));
+    assert.match(initialSnapshot[0].before, /01:10/);
+    assert.match(initialSnapshot[0].after, /01:08/);
+
+    // User manually drags #2.end from 70s -> 75s while proposal is still pending
+    const manuallyEdited = initialSegments.map((s) =>
+      s.id === "seg_2" ? { ...s, end: 75 } : s.id === "seg_3" ? { ...s, start: 75 } : s
+    );
+    const livePending = resolveProposalPreviews(actions, manuallyEdited, "pending", initialSnapshot);
+    assert.match(livePending[0].before, /01:15/, "Pending preview must reflect latest timeline segment bounds");
+    assert.match(livePending[0].after, /01:13/, "Pending preview deltaSeconds must compute from latest edge");
+
+    // If user manually deleted #2 while pending -> live preview must warn segment no longer exists
+    const afterDelete = initialSegments.filter((s) => s.id !== "seg_2");
+    const liveDeleted = resolveProposalPreviews(actions, afterDelete, "pending", initialSnapshot);
+    assert.match(liveDeleted[0].before, /không còn tồn tại/i);
+
+    // Once applied, preview MUST stay frozen to the execution snapshot even after segments change
+    const appliedSnapshot = actions.map((act) => describeChatAction(act, manuallyEdited));
+    const afterApplySegments = manuallyEdited.map((s) =>
+      s.id === "seg_2" ? { ...s, end: 73 } : s.id === "seg_3" ? { ...s, start: 73 } : s
+    );
+    const frozenAfterApply = resolveProposalPreviews(
+      actions,
+      afterApplySegments,
+      "applied",
+      appliedSnapshot
+    );
+    assert.match(frozenAfterApply[0].before, /01:15/);
+    assert.match(frozenAfterApply[0].after, /01:13/);
   });
 });

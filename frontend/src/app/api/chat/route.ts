@@ -5,7 +5,6 @@ import {
   buildChatSystemPrompt,
   parseGroqChatMessage,
   shouldRequireConfirmation,
-  type ChatVideoContext,
   type GroqAssistantMessage,
 } from "@/lib/chatActions";
 import {
@@ -15,19 +14,21 @@ import {
   writeChatLog,
   type GroqUsageMetrics,
 } from "@/lib/chatLogger";
+import {
+  SlidingWindowRateLimiter,
+  isValidJwtSecret,
+  resolveClientIp,
+  sanitizeChatRequestBody,
+  verifyChatAuthToken,
+  type SanitizedChatMessage,
+} from "@/lib/chatSecurity";
 
 export const dynamic = "force-dynamic";
 
-interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
-
-interface ChatRequestBody {
-  messages: ChatMessage[];
-  apiKey?: string;
-  videoContext?: ChatVideoContext;
-}
+const chatRateLimiter = new SlidingWindowRateLimiter({
+  maxRequests: 15,
+  windowMs: 60_000,
+});
 
 function formatTokensSummary(metrics: GroqUsageMetrics): string {
   const parts = [
@@ -44,11 +45,13 @@ function formatTokensSummary(metrics: GroqUsageMetrics): string {
 const TOOL_RETRY_REMINDER =
   "\n\n[LƯU Ý]: Chỉ được gọi đúng tool tên `timeline_actions` (đã đăng ký) với tham số JSON hợp lệ, hoặc trả lời trực tiếp bằng tiếng Việt ngắn gọn (không viết JSON vào văn bản).";
 
+const GROQ_FETCH_TIMEOUT_MS = 25_000;
+
 async function callGroqChat(
   groqKey: string,
   groqModel: string,
   systemPrompt: string,
-  recentMessages: ChatMessage[],
+  recentMessages: SanitizedChatMessage[],
   temperature: number,
   enableTools: boolean
 ): Promise<Response> {
@@ -72,30 +75,81 @@ async function callGroqChat(
       "Content-Type": "application/json",
     },
     body: JSON.stringify(requestPayload),
+    signal: AbortSignal.timeout(GROQ_FETCH_TIMEOUT_MS),
   });
 }
 
 export async function POST(req: NextRequest) {
   const reqId = Math.random().toString(16).slice(2, 8);
   const reqStartMs = Date.now();
+  const clientIp = resolveClientIp(req.headers);
 
   try {
-    const body = (await req.json()) as ChatRequestBody;
-    const { messages, apiKey: customKey, videoContext } = body;
-
-    if (!messages || messages.length === 0) {
+    const jwtSecret = resolveEnvKey(["JWT_SECRET"]);
+    if (!isValidJwtSecret(jwtSecret)) {
+      writeChatLog(
+        "ERROR",
+        `CHAT-AUTH_CONFIG_ERROR #${reqId}`,
+        "Thieu JWT_SECRET hoac do dai nho hon 32 byte trong moi truong / .env"
+      );
       return NextResponse.json(
-        { error: "Tin nhắn không được để trống" },
+        { error: "Hệ thống xác thực chưa được cấu hình đầy đủ." },
+        { status: 503 }
+      );
+    }
+
+    const auth = verifyChatAuthToken(req.headers.get("authorization"), jwtSecret);
+    if (!auth.ok) {
+      writeChatLog(
+        "WARN",
+        `CHAT-UNAUTHORIZED #${reqId}`,
+        `code=${auth.code} ip=${sanitizeLogText(clientIp, 64)}`
+      );
+      return NextResponse.json(
+        { error: "Vui lòng đăng nhập để sử dụng Trợ lý AI." },
+        { status: 401 }
+      );
+    }
+
+    const rate = chatRateLimiter.check(`user:${auth.userId}`);
+    if (!rate.allowed) {
+      writeChatLog(
+        "WARN",
+        `CHAT-RATE_LIMIT_LOCAL #${reqId}`,
+        `user=${auth.userId} retry_after=${rate.retryAfterSec}s`
+      );
+      return NextResponse.json(
+        {
+          error: `Bạn đang gửi yêu cầu quá nhanh. Vui lòng đợi ${rate.retryAfterSec} giây rồi thử lại nhé!`,
+          reply: `Bạn đang gửi yêu cầu quá nhanh. Vui lòng đợi ${rate.retryAfterSec} giây rồi thử lại nhé!`,
+          provider: "Trợ lý AI",
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSec) },
+        }
+      );
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json(
+        { error: "Dữ liệu JSON không hợp lệ." },
         { status: 400 }
       );
     }
 
-    const rawRecent = messages.slice(-6);
-    const recentMessages = rawRecent.map((m, idx) => {
-      const isLast = idx === rawRecent.length - 1;
-      if (isLast || m.content.length <= 380) return m;
-      return { ...m, content: `${m.content.slice(0, 377)}...` };
-    });
+    const sanitized = sanitizeChatRequestBody(rawBody);
+    if (!sanitized.ok) {
+      return NextResponse.json(
+        { error: sanitized.error },
+        { status: 400 }
+      );
+    }
+
+    const { messages: recentMessages, apiKey: customKey, videoContext } = sanitized;
     const latestUserQuery =
       [...recentMessages].reverse().find((m) => m.role === "user")?.content || "";
     const systemPrompt = buildChatSystemPrompt(videoContext, latestUserQuery);
@@ -103,7 +157,7 @@ export async function POST(req: NextRequest) {
     writeChatLog(
       "INFO",
       `CHAT-REQ #${reqId}`,
-      `video="${sanitizeLogText(videoContext?.videoTitle || "unknown", 60)}" segments=${
+      `user=${auth.userId} video="${sanitizeLogText(videoContext?.videoTitle || "unknown", 60)}" segments=${
         videoContext?.segments?.length || 0
       } transcript=${videoContext?.transcript?.length || 0} history=${
         recentMessages.length
@@ -215,8 +269,29 @@ export async function POST(req: NextRequest) {
 
         const parsed = parseGroqChatMessage(assistantMsg, videoContext?.segments || [], {
           totalDuration: videoContext?.totalDuration,
+          joinedVideos: videoContext?.joinedVideos,
           userQuery: latestUserQuery,
         });
+
+        const hasMalformedActionPayload =
+          parsed.hasMalformedToolCall ||
+          (parsed.hasUnclosedActionBlock &&
+            parsed.actions.length === 0 &&
+            parsed.seekActions.length === 0 &&
+            parsed.rejectedReasons.length === 0);
+
+        if (hasMalformedActionPayload) {
+          failedAttempts.push(`${groqModel}:MALFORMED_TOOL_CALL(${metrics.finishReason})`);
+          writeChatLog(
+            "WARN",
+            `CHAT-MALFORMED_TOOL_CALL #${reqId}`,
+            `model=${groqModel} finish=${metrics.finishReason} tool_calls=${toolCallCount} malformed_tool=${parsed.hasMalformedToolCall} unclosed_action=${parsed.hasUnclosedActionBlock} latency=${attemptLatencyMs}ms tokens=${formatTokensSummary(
+              metrics
+            )} fallback_next=${hasNext}`
+          );
+          continue;
+        }
+
         const requiresConfirmation = shouldRequireConfirmation(
           parsed.actions,
           latestUserQuery,
