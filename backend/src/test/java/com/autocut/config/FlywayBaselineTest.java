@@ -54,9 +54,9 @@ class FlywayBaselineTest {
         MigrateResult result = flyway(ds).migrate();
 
         Assertions.assertTrue(result.success, "Migration phải thành công");
-        // V1__baseline.sql + V202611251030__auth.sql (F01)
-        Assertions.assertEquals(3, result.migrationsExecuted,
-                "DB rỗng phải chạy đủ 3 migration (V1 + V2 auth + V3 jobs), không phải baseline");
+        // V1__baseline.sql + auth (F01) + jobs (F09) + uploads (F11)
+        Assertions.assertEquals(4, result.migrationsExecuted,
+                "DB rỗng phải chạy đủ 4 migration (V1 + V2 auth + V3 jobs + V4 uploads), không phải baseline");
 
         List<String> tables = new ArrayList<>();
         try (Connection c = ds.getConnection(); Statement s = c.createStatement();
@@ -67,7 +67,7 @@ class FlywayBaselineTest {
         }
 
         for (String expected : List.of("users", "videos", "transcripts", "sections", "topics", "video_parts",
-                "refresh_tokens", "auth_tickets", "jobs")) {
+                "refresh_tokens", "auth_tickets", "jobs", "uploads")) {
             Assertions.assertTrue(tables.contains(expected), "Thiếu bảng: " + expected + " — có: " + tables);
         }
     }
@@ -106,16 +106,17 @@ class FlywayBaselineTest {
 
         MigrateResult result = f.migrate();
 
-        // V1 được đánh dấu BASELINE (không chạy lại), chỉ chạy tiếp V202611251030__auth.sql
-        Assertions.assertEquals(2, result.migrationsExecuted,
-                "DB đã có bảng: phải baseline V1 (không chạy V1) và chạy V2 auth + V3 jobs");
+        // V1 được đánh dấu BASELINE (không chạy lại), chỉ chạy tiếp các migration sau V1
+        Assertions.assertEquals(3, result.migrationsExecuted,
+                "DB đã có bảng: phải baseline V1 (không chạy V1) và chạy V2 auth + V3 jobs + V4 uploads");
 
         MigrationInfo[] applied = f.info().applied();
-        Assertions.assertEquals(3, applied.length, "Phải có 3 mục (V1 BASELINE + V2 auth + V3 jobs) trong lịch sử");
+        Assertions.assertEquals(4, applied.length, "Phải có 4 mục (V1 BASELINE + V2 auth + V3 jobs + V4 uploads) trong lịch sử");
         Assertions.assertEquals("1", applied[0].getVersion().getVersion());
         Assertions.assertEquals("BASELINE", applied[0].getType().name());
         Assertions.assertEquals("202611251030", applied[1].getVersion().getVersion());
         Assertions.assertEquals("202612011200", applied[2].getVersion().getVersion());
+        Assertions.assertEquals("202612041400", applied[3].getVersion().getVersion());
     }
 
     @Test
