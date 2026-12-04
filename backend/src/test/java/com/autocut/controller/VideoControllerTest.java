@@ -241,6 +241,53 @@ class VideoControllerTest {
         Assertions.assertEquals(HttpStatus.NOT_FOUND, res.getStatusCode());
     }
 
+    /**
+     * F20: user có thể là email khi client chưa có id.
+     *
+     * <p>Test cũ dùng {@code "peaks_user"} — không có '@' nên {@code isSafeSlug} trả true
+     * và lỗi bị che. Nhưng {@code saveProject} LỌC '@' thành '_' rồi ghi thư mục, còn
+     * {@code getPeaks} lại TỪ CHỐI '@' bằng 400 — hai bên lệch nhau nên sóng âm luôn
+     * rơi về bản giả (fallback sin/cos) dù file đã ghi xong.
+     *
+     * <p>Test này ghi bằng email rồi đọc lại bằng đúng email đó: phải ra 200 và đúng
+     * dữ liệu, không phải 400.
+     */
+    @Test
+    @DisplayName("getPeaks đọc được peaks.json khi user là email (không trả 400)")
+    void testGetPeaks_AcceptsEmailUser() throws Exception {
+        String emailUser = "toan.nguyen@autocut.ai";
+        String lesson = "peaks_email_lesson";
+
+        Map<String, Object> req = new java.util.HashMap<>();
+        req.put("user", emailUser);
+        req.put("lesson", lesson);
+        req.put("segments", java.util.List.of(Map.of("id", "seg_1", "start", 0.0, "end", 10.0)));
+        req.put("peaks", java.util.List.of(5, 30, 90, 60));
+
+        Assertions.assertEquals(HttpStatus.OK, controller.saveProject(req).getStatusCode());
+
+        ResponseEntity<?> res = controller.getPeaks(lesson, emailUser, null);
+        Assertions.assertEquals(HttpStatus.OK, res.getStatusCode(),
+                "user dạng email phải đọc được, không được 400 — nếu 400 thì sóng âm luôn là bản giả");
+
+        com.fasterxml.jackson.databind.JsonNode node =
+                (com.fasterxml.jackson.databind.JsonNode) res.getBody();
+        Assertions.assertNotNull(node, "phải trả về nội dung peaks.json");
+        Assertions.assertTrue(node.has("peaks"));
+        Assertions.assertEquals(4, node.get("peaks").size());
+        Assertions.assertEquals(90, node.get("peaks").get(2).asInt());
+
+        // Dọn dẹp — thư mục dùng bản đã lọc '@' -> '_', giống saveProject
+        String safeUser = emailUser.replaceAll("[^a-zA-Z0-9._-]", "_");
+        java.nio.file.Path projectRoot = com.autocut.service.PythonRuntime.resolveProjectRoot();
+        java.nio.file.Path userDir = projectRoot.resolve("output").resolve("users")
+                .resolve(safeUser).resolve(lesson);
+        java.nio.file.Files.deleteIfExists(userDir.resolve("peaks.json"));
+        java.nio.file.Files.deleteIfExists(userDir.resolve("segments.json"));
+        java.nio.file.Files.deleteIfExists(userDir.resolve("project.json"));
+        java.nio.file.Files.deleteIfExists(userDir);
+    }
+
     @Test
     @DisplayName("getPeaks chặn đường dẫn tuyệt đối ở tham số video")
     void testGetPeaks_BlocksAbsoluteVideoPath() {

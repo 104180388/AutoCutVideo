@@ -1511,7 +1511,12 @@ public class VideoController {
                     "status", "BAD_REQUEST",
                     "error", "Tên bài học không hợp lệ"));
         }
-        if (rawUser == null || !SafePaths.isSafeSlug(rawUser)) {
+        // F20: user có thể là email ("toan.nguyen@autocut.ai") khi client chưa có id,
+        // nên phải dùng isSafeSegment — isSafeSlug cấm '@' nên trả 400 nhầm trong khi
+        // saveProject vẫn ghi được thư mục đó (nó lọc '@' thành '_'). Kết quả cũ là
+        // sóng âm luôn rơi về bản giả vì getPeaks không đọc nổi file vừa ghi.
+        // isSafeSegment vẫn cấm '/' và '\' nên không thoát thư mục được.
+        if (rawUser == null || !SafePaths.isSafeSegment(rawUser)) {
             log.warn("Chặn getPeaks: user không hợp lệ ('{}')", rawUser);
             return ResponseEntity.badRequest().body(Map.of(
                     "status", "BAD_REQUEST",
