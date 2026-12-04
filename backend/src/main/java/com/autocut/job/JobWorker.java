@@ -3,6 +3,7 @@ package com.autocut.job;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,8 +26,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Worker chạy <b>tuần tự trong một luồng</b> khi lấy job, nên phép đếm
  * "chủ này đang có bao nhiêu job RUNNING" không bị tranh chấp khi chỉ có một
  * backend instance.
+ *
+ * <p><b>Cờ {@code autocut.jobs.enabled} (mặc định bật):</b> profile test đặt
+ * {@code false} để worker KHÔNG chạy nền. Không có cờ này thì worker thật (poll
+ * 1 giây/lần) tranh claim job với chính test: test vừa enqueue, worker nền lấy
+ * mất trước khi test kịp {@code claimNext()} -> {@code Optional.empty()} ->
+ * {@code NoSuchElementException} ngẫu nhiên tuỳ thời điểm. Đã tái hiện bằng probe:
+ * job QUEUED thành FAILED sau 2 giây, {@code claimNext} của test trả rỗng.
  */
 @Component
+@ConditionalOnProperty(name = "autocut.jobs.enabled", havingValue = "true", matchIfMissing = true)
 public class JobWorker {
 
     private static final Logger log = LoggerFactory.getLogger(JobWorker.class);

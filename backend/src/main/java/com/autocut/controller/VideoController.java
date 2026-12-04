@@ -116,6 +116,10 @@ public class VideoController {
     private final com.autocut.video.VideoConcat videoConcat;
     private final SegmentPersistenceService segmentPersistenceService;
     private final WaveformGenerator waveformGenerator;
+
+    /** F02 — null trong test cũ, luôn có trong production. Xem {@link #setAccessService}. */
+    private com.autocut.auth.AccessService accessService;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ExecutorService exportExecutor = Executors.newFixedThreadPool(4);
     private final Map<String, Map<String, Object>> exportJobs = new ConcurrentHashMap<>();
@@ -181,6 +185,23 @@ public class VideoController {
         this.waveformGenerator = waveformGenerator != null ? waveformGenerator : new WaveformGenerator();
     }
 
+    /**
+     * F02 — chỗ kiểm quyền duy nhất.
+     *
+     * <p>Dùng setter injection thay vì thêm tham số vào constructor: controller này
+     * có 7 constructor overload cho test, thêm một tham số là phải sửa cả 7 và mọi
+     * test đang gọi chúng.
+     *
+     * <p><b>Không được để {@code required = false}.</b> Nếu Spring không inject được
+     * thì app vẫn chạy nhưng KHÔNG kiểm quyền gì cả — mọi video của mọi người lộ
+     * hết, và không có lỗi nào báo. Thà app không khởi động được còn hơn. Đây là
+     * fail-fast giống {@code CorsSettings} ở F05.
+     */
+    @Autowired
+    public void setAccessService(com.autocut.auth.AccessService accessService) {
+        this.accessService = accessService;
+    }
+
 
 
     /**
@@ -203,7 +224,10 @@ public class VideoController {
 
     @PostMapping("/upload-sample")
 
-    public ResponseEntity<Map<String, Object>> uploadSampleVideo(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<Map<String, Object>> uploadSampleVideo(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @RequestParam("file") MultipartFile file) {
 
         if (file.isEmpty()) {
 
@@ -283,12 +307,25 @@ public class VideoController {
             videoEntity.setR2Key(r2Key);
             videoEntity.setCloudUrl(publicUrl);
             videoEntity.setStatus("UPLOADED");
+            // F02 FR-3: gán chủ khi upload. Không gán thì video này rơi vào nhóm mồ
+            // côi và lần khởi động sau bị gán cho ADMIN — người upload mất quyền.
+            boolean isNewVideo = videoEntity.getId() == null;
+            if (isNewVideo && principal != null && principal.userId() != null) {
+                videoEntity.setOwnerId(principal.userId());
+            }
             // F10 FR-8b tính hạn mức theo phút xử lý từ cột này. Bỏ trống thì quota
             // luôn ra 0 phút, và F46 phải COALESCE(duration,0) cho mọi video.
             if (realDuration > 0) {
                 videoEntity.setDuration(realDuration);
             }
             videoRepository.save(videoEntity);
+
+            // F02 FR-3: tạo dòng OWNER cho video MỚI. AccessService đọc bảng
+            // video_access chứ không đọc owner_id, nên thiếu dòng này thì người
+            // upload không mở được video của chính mình.
+            if (isNewVideo && videoEntity.getId() != null && videoEntity.getOwnerId() != null) {
+                accessService.grantOwner(videoEntity.getId(), videoEntity.getOwnerId());
+            }
 
             // BƯỚC: Khởi tạo file transcript ban đầu (Hướng 1: Tách rời upload khỏi quá trình bóc băng AI đồng bộ)
             String transcriptFile = generateTranscriptForUploadedVideo(safeFilename, hash, realDuration);
@@ -360,10 +397,15 @@ public class VideoController {
      * SV4 gọi API này để lấy link video stream R2 và metadata.
      */
     @GetMapping("/list")
-    public ResponseEntity<List<VideoEntity>> listVideos() {
+    public ResponseEntity<List<VideoEntity>> listVideos(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal) {
         List<VideoEntity> list = videoRepository.findAll().stream()
                 .filter(v -> v.getFileName() == null || !v.getFileName().startsWith("temp_test"))
                 .toList();
+        // F02 FR-4: chỉ trả video người này xem được. ADMIN thấy tất cả.
+        // Không lọc thì bất kỳ ai gọi /list cũng thấy toàn bộ video của mọi người.
+        list = accessService.visibleOnly(principal, list);
         return ResponseEntity.ok(list);
     }
 
@@ -371,7 +413,13 @@ public class VideoController {
      * Lấy thông tin 1 video cụ thể theo ID hoặc lấy video mới nhất (P18).
      */
     @GetMapping("/{id}")
-    public ResponseEntity<?> getVideoById(@PathVariable Long id) {
+    public ResponseEntity<?> getVideoById(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable Long id) {
+        // F02 FR-5: không có quyền VIEW thì 404, không phải 403 — trả 403 sẽ cho
+        // người lạ biết id này có thật.
+        accessService.require(principal, id, com.autocut.auth.Permission.VIEW);
         return videoRepository.findById(id)
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
@@ -381,10 +429,15 @@ public class VideoController {
      * Lấy video mới nhất để SV4 mở lên xem ngay không cần truyền ID.
      */
     @GetMapping("/latest")
-    public ResponseEntity<?> getLatestVideo() {
+    public ResponseEntity<?> getLatestVideo(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal) {
         List<VideoEntity> list = videoRepository.findAll().stream()
                 .filter(v -> v.getFileName() == null || !v.getFileName().startsWith("temp_test"))
                 .toList();
+        // Phải lọc TRƯỚC khi lấy phần tử cuối, nếu không sẽ trả video của người
+        // khác chỉ vì nó mới nhất.
+        list = accessService.visibleOnly(principal, list);
         if (list.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
@@ -1306,10 +1359,15 @@ public class VideoController {
      * API Lấy cấu trúc phân đoạn từ Database Neon Postgres theo Video ID (Thẻ 3.4).
      */
     @GetMapping("/{id}/segments")
-    public ResponseEntity<?> getSegmentsFromDatabase(@PathVariable("id") Long id) {
+    public ResponseEntity<?> getSegmentsFromDatabase(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id) {
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }
+        // Đọc phân đoạn là xem nội dung video — cần VIEW (F02 FR-1).
+        accessService.require(principal, id, com.autocut.auth.Permission.VIEW);
         SegmentsDTO segments = segmentPersistenceService.getSegmentsFromDatabase(id);
         if (segments == null) {
             return ResponseEntity.notFound().build();
@@ -1321,10 +1379,15 @@ public class VideoController {
      * API Lưu trực tiếp cấu trúc phân đoạn vào Database Neon Postgres theo Video ID (Thẻ 3.4).
      */
     @PostMapping("/{id}/segments")
-    public ResponseEntity<?> saveSegmentsToDatabase(@PathVariable("id") Long id, @RequestBody List<Segment> segments) {
+    public ResponseEntity<?> saveSegmentsToDatabase(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id, @RequestBody List<Segment> segments) {
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }
+        // Sửa phân đoạn là EDIT: REVIEWER xem được nhưng không sửa (F02 FR-2).
+        accessService.require(principal, id, com.autocut.auth.Permission.EDIT);
         int count = segmentPersistenceService.saveSegmentsToDatabase(id, segments);
         return ResponseEntity.ok(Map.of(
             "status", "SUCCESS",
@@ -1338,10 +1401,15 @@ public class VideoController {
      * API xóa một phân đoạn (segment) khỏi video trong cơ sở dữ liệu (Thẻ 3.4).
      */
     @DeleteMapping("/{id}/segments/{segmentId}")
-    public ResponseEntity<?> deleteSegmentFromDatabase(@PathVariable("id") Long id, @PathVariable("segmentId") String segmentId) {
+    public ResponseEntity<?> deleteSegmentFromDatabase(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id, @PathVariable("segmentId") String segmentId) {
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }
+        // Xoá là sửa nội dung — cần EDIT, không phải chỉ VIEW.
+        accessService.require(principal, id, com.autocut.auth.Permission.EDIT);
         boolean deleted = segmentPersistenceService.deleteSegment(id, segmentId);
         SegmentsDTO updated = segmentPersistenceService.getSegmentsFromDatabase(id);
         return ResponseEntity.ok(Map.of(
@@ -1356,7 +1424,14 @@ public class VideoController {
      * API Lấy toàn bộ dữ liệu dự án (segments + transcript) từ Database Neon Postgres (Thẻ 3.4).
      */
     @GetMapping("/{id}/db-project")
-    public ResponseEntity<?> getDbProject(@PathVariable("id") Long id) {
+    public ResponseEntity<?> getDbProject(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id) {
+        // F02: route này trả cả segments lẫn transcript của video, phải kiểm quyền
+        // TRƯỚC khi đọc DB. Thiếu dòng này thì chỉ cần đoán id là đọc được dữ liệu
+        // của người khác mà không cần đăng nhập (đã tái hiện: guest gọi -> 200).
+        accessService.require(principal, id, com.autocut.auth.Permission.VIEW);
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }
@@ -1377,7 +1452,13 @@ public class VideoController {
      * API Lấy dữ liệu transcript từ bảng transcripts của Database Neon Postgres (Thẻ 3.4).
      */
     @GetMapping("/{id}/transcripts")
-    public ResponseEntity<?> getTranscriptFromDatabase(@PathVariable("id") Long id) {
+    public ResponseEntity<?> getTranscriptFromDatabase(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id) {
+        // F02: cùng lý do với /{id}/db-project — không kiểm quyền thì transcript
+        // của video người khác đọc được bằng cách đoán id.
+        accessService.require(principal, id, com.autocut.auth.Permission.VIEW);
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }

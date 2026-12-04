@@ -47,7 +47,7 @@ public class JobService {
         job.setOwnerId(ownerId);
         job.setVideoId(videoId);
         job.setPayload(payload == null ? "{}" : payload);
-        job.setRunAfter(Instant.now());
+        job.setRunAfter(nowForDb());
 
         JobEntity saved = repository.save(job);
         log.info("Đã tạo job {} loại {} cho chủ {} (ước tính {} phút)",
@@ -113,9 +113,25 @@ public class JobService {
         job.setFinishedAt(null);
         job.setLockedBy(null);
         job.setCancelRequested(false);
-        job.setRunAfter(Instant.now());
+        job.setRunAfter(nowForDb());
         log.info("Đã đưa job {} về hàng đợi để chạy lại", id);
         return repository.save(job);
+    }
+
+    /**
+     * {@code Instant.now()} có tới nano giây; cột {@code TIMESTAMP WITH TIME ZONE}
+     * chỉ giữ micro giây và <b>làm tròn</b>. Nếu phần lẻ nano bị làm tròn LÊN thì giá
+     * trị đọc lại từ DB lớn hơn thời điểm gọi — job vừa tạo mang {@code run_after}
+     * trong tương lai ~1 micro giây, và {@code claimNext()} (điều kiện
+     * {@code run_after <= :now}) trả rỗng ngay sau khi tạo. Lỗi chỉ hiện ~50% số lần
+     * nên rất dễ bị nhầm là test chập chờn.
+     *
+     * <p>Cắt xuống micro giây trước khi lưu để giá trị trong DB không bao giờ vượt
+     * quá thời điểm tạo.
+     */
+    private static Instant nowForDb() {
+        Instant now = Instant.now();
+        return now.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     }
 
     /** Reaper gọi: job mồ côi về hàng đợi, không tăng attempts. */

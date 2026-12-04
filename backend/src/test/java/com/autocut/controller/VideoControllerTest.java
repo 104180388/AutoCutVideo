@@ -2,6 +2,7 @@ package com.autocut.controller;
 
 import com.autocut.dto.Models.SegmentsDTO;
 import com.autocut.dto.Models.TranscriptDTO;
+import com.autocut.auth.AccessService;
 import com.autocut.entity.VideoEntity;
 import com.autocut.repository.VideoRepository;
 import com.autocut.service.CacheService;
@@ -30,6 +31,9 @@ class VideoControllerTest {
     private CacheService cacheService;
     private CloudflareR2Service r2Service;
     private VideoRepository videoRepository;
+
+    /** F02 — mock cho phep tat ca; xem chu thich trong setUp. */
+    private AccessService accessService;
     private VideoController controller;
 
     @BeforeEach
@@ -39,6 +43,15 @@ class VideoControllerTest {
         r2Service = Mockito.mock(CloudflareR2Service.class);
         videoRepository = Mockito.mock(VideoRepository.class);
         controller = new VideoController(cacheService, configService, r2Service, videoRepository);
+
+        // F02: controller gio kiem quyen vo dieu kien. Test cu khong quan tam phan
+        // quyen, nen tiem mot AccessService "cho phep tat ca" de giu nguyen hanh vi
+        // dang kiem. Test phan quyen that nam o AccessServiceTest va
+        // VideoAccessEnforcementTest — khong tron hai thu.
+        accessService = Mockito.mock(AccessService.class);
+        Mockito.when(accessService.visibleOnly(Mockito.any(), Mockito.any()))
+                .thenAnswer(inv -> List.copyOf(inv.getArgument(1)));
+        controller.setAccessService(accessService);
     }
 
     @Test
@@ -89,7 +102,7 @@ class VideoControllerTest {
     @Test
     void testListVideos() {
         Mockito.when(videoRepository.findAll()).thenReturn(List.of(new VideoEntity("test.mp4", "hash123", "UPLOADED", 1024L)));
-        ResponseEntity<List<VideoEntity>> response = controller.listVideos();
+        ResponseEntity<List<VideoEntity>> response = controller.listVideos(null);
         Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
         Assertions.assertNotNull(response.getBody());
         Assertions.assertEquals(1, response.getBody().size());
@@ -104,7 +117,7 @@ class VideoControllerTest {
     @Test
     void testUploadEmptyFile() {
         MockMultipartFile emptyFile = new MockMultipartFile("file", "empty.mp4", "video/mp4", new byte[0]);
-        ResponseEntity<?> response = controller.uploadSampleVideo(emptyFile);
+        ResponseEntity<?> response = controller.uploadSampleVideo(null, emptyFile);
         Assertions.assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
     }
 
@@ -113,7 +126,7 @@ class VideoControllerTest {
         byte[] content = new byte[]{0, 1, 2, 3, 4, 5, 6, 7};
 
         MockMultipartFile mediaFile = new MockMultipartFile("file", "bai_test_upload.mp4", "video/mp4", content);
-        ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(mediaFile);
+        ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(null, mediaFile);
         Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
         Assertions.assertNotNull(response.getBody());
 
@@ -345,7 +358,7 @@ class VideoControllerTest {
         String original = "YTSave.to_YouTube_Media_NEgDBzHg9_c_Tự-học-JS.mp4";
         MockMultipartFile mediaFile = new MockMultipartFile("file", original, "video/mp4", content);
 
-        ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(mediaFile);
+        ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(null, mediaFile);
         Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
         Assertions.assertNotNull(response.getBody());
 
@@ -676,7 +689,7 @@ class VideoControllerTest {
 
             MockMultipartFile mediaFile = new MockMultipartFile(
                     "file", "clip_that_7s.mp4", "video/mp4", Files.readAllBytes(sample));
-            ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(mediaFile);
+            ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(null, mediaFile);
             Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
             Map<String, Object> body = response.getBody();
             Assertions.assertNotNull(body);
