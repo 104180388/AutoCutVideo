@@ -1,0 +1,483 @@
+{
+  "video" : "Bài giảng Lập trình Web Full khóa (2 Giờ - Vibe-Coding-4.mp4)",
+  "lesson" : "Bài giảng Lập trình Web Full khóa (2 Giờ - Vibe-Coding-4.mp4)",
+  "mode" : "analyzed",
+  "reviewed" : false,
+  "segments" : [ {
+    "id" : "seg_ai_01",
+    "section_no" : 1,
+    "section" : "01_gioi-thieu-dinh-huong-tu-dong-hoa",
+    "topic_no" : 1,
+    "topic" : "Giới thiệu chủ đề tự động hóa và các công cụ tích hợp",
+    "slug" : "gioi-thieu-tu-dong-hoa-va-cong-cu-tich-hop",
+    "start_id" : "S0001",
+    "end_id" : "S0034",
+    "start" : 0.0,
+    "end" : 293.46,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 0.0,
+      "end" : 293.46,
+      "file" : "01_gioi-thieu-tu-dong-hoa-va-cong-cu-tich-hop.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_02",
+    "section_no" : 1,
+    "section" : "01_gioi-thieu-dinh-huong-tu-dong-hoa",
+    "topic_no" : 2,
+    "topic" : "Các kịch bản bài toán tự động hóa trong thực tế (Phần 1)",
+    "slug" : "cac-kich-ban-bai-toan-tu-dong-hoa-thuc-te-phan-1",
+    "start_id" : "S0035",
+    "end_id" : "S0054",
+    "start" : 293.46,
+    "end" : 523.61,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 293.46,
+      "end" : 523.61,
+      "file" : "02_cac-kich-ban-bai-toan-tu-dong-hoa-thuc-te/02_cac-kich-ban-bai-toan-tu-dong-hoa-thuc-te_Phan1.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_03",
+    "section_no" : 1,
+    "section" : "01_gioi-thieu-dinh-huong-tu-dong-hoa",
+    "topic_no" : 3,
+    "topic" : "Các kịch bản bài toán tự động hóa trong thực tế (Phần 2)",
+    "slug" : "cac-kich-ban-bai-toan-tu-dong-hoa-thuc-te-phan-2",
+    "start_id" : "S0055",
+    "end_id" : "S0083",
+    "start" : 523.61,
+    "end" : 753.45,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 523.61,
+      "end" : 753.45,
+      "file" : "02_cac-kich-ban-bai-toan-tu-dong-hoa-thuc-te/02_cac-kich-ban-bai-toan-tu-dong-hoa-thuc-te_Phan2.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_04",
+    "section_no" : 1,
+    "section" : "01_gioi-thieu-dinh-huong-tu-dong-hoa",
+    "topic_no" : 4,
+    "topic" : "Hỏi đáp về lưu trữ cơ sở dữ liệu và hạ tầng máy chủ",
+    "slug" : "hoi-dap-luu-tru-co-so-du-lieu-va-ha-tang",
+    "start_id" : "S0084",
+    "end_id" : "S0124",
+    "start" : 753.45,
+    "end" : 1090.26,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 753.45,
+      "end" : 1090.26,
+      "file" : "03_hoi-dap-luu-tru-co-so-du-lieu-va-ha-tang.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_05",
+    "section_no" : 2,
+    "section" : "02_thuc-hanh-ket-noi-supabase-va-google-apps-script",
+    "topic_no" : 5,
+    "topic" : "Tổng quan kiến trúc kết nối Supabase và Apps Script",
+    "slug" : "tong-quan-kien-truc-ket-noi-supabase-apps-script",
+    "start_id" : "S0125",
+    "end_id" : "S0170",
+    "start" : 1090.26,
+    "end" : 1442.78,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 1090.26,
+      "end" : 1442.78,
+      "file" : "01_tong-quan-kien-truc-ket-noi-supabase-apps-script.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_06",
+    "section_no" : 2,
+    "section" : "02_thuc-hanh-ket-noi-supabase-va-google-apps-script",
+    "topic_no" : 6,
+    "topic" : "Thao tác dữ liệu mẫu trên Supabase bằng SQL Editor (Phần 1)",
+    "slug" : "thao-tac-du-lieu-mau-supabase-bang-sql-editor-phan-1",
+    "start_id" : "S0171",
+    "end_id" : "S0191",
+    "start" : 1442.78,
+    "end" : 1693.81,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 1442.78,
+      "end" : 1693.81,
+      "file" : "02_thao-tac-du-lieu-mau-supabase-bang-sql-editor/02_thao-tac-du-lieu-mau-supabase-bang-sql-editor_Phan1.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_07",
+    "section_no" : 2,
+    "section" : "02_thuc-hanh-ket-noi-supabase-va-google-apps-script",
+    "topic_no" : 7,
+    "topic" : "Thao tác dữ liệu mẫu trên Supabase bằng SQL Editor (Phần 2)",
+    "slug" : "thao-tac-du-lieu-mau-supabase-bang-sql-editor-phan-2",
+    "start_id" : "S0192",
+    "end_id" : "S0212",
+    "start" : 1693.81,
+    "end" : 1940.33,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 1693.81,
+      "end" : 1940.33,
+      "file" : "02_thao-tac-du-lieu-mau-supabase-bang-sql-editor/02_thao-tac-du-lieu-mau-supabase-bang-sql-editor_Phan2.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_08",
+    "section_no" : 2,
+    "section" : "02_thuc-hanh-ket-noi-supabase-va-google-apps-script",
+    "topic_no" : 8,
+    "topic" : "Khởi tạo dự án Apps Script trên Google Sheets (Phần 1)",
+    "slug" : "khoi-tao-du-an-apps-script-tren-google-sheets-phan-1",
+    "start_id" : "S0213",
+    "end_id" : "S0241",
+    "start" : 1940.33,
+    "end" : 2188.69,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 1940.33,
+      "end" : 2188.69,
+      "file" : "03_khoi-tao-du-an-apps-script-tren-google-sheets/03_khoi-tao-du-an-apps-script-tren-google-sheets_Phan1.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_09",
+    "section_no" : 2,
+    "section" : "02_thuc-hanh-ket-noi-supabase-va-google-apps-script",
+    "topic_no" : 9,
+    "topic" : "Khởi tạo dự án Apps Script trên Google Sheets (Phần 2)",
+    "slug" : "khoi-tao-du-an-apps-script-tren-google-sheets-phan-2",
+    "start_id" : "S0242",
+    "end_id" : "S0263",
+    "start" : 2188.69,
+    "end" : 2442.84,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 2188.69,
+      "end" : 2442.84,
+      "file" : "03_khoi-tao-du-an-apps-script-tren-google-sheets/03_khoi-tao-du-an-apps-script-tren-google-sheets_Phan2.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_10",
+    "section_no" : 2,
+    "section" : "02_thuc-hanh-ket-noi-supabase-va-google-apps-script",
+    "topic_no" : 10,
+    "topic" : "Cấu hình thuộc tính script và chạy đồng bộ dữ liệu (Phần 1) (Phần 1)",
+    "slug" : "cau-hinh-thuoc-tinh-script-va-dong-bo-du-lieu-ph-phan-1",
+    "start_id" : "S0264",
+    "end_id" : "S0281",
+    "start" : 2442.84,
+    "end" : 2665.94,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 2442.84,
+      "end" : 2665.94,
+      "file" : "04_cau-hinh-thuoc-tinh-script-va-dong-bo-du-lieu-ph/04_cau-hinh-thuoc-tinh-script-va-dong-bo-du-lieu-ph_Phan1.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_11",
+    "section_no" : 2,
+    "section" : "02_thuc-hanh-ket-noi-supabase-va-google-apps-script",
+    "topic_no" : 11,
+    "topic" : "Cấu hình thuộc tính script và chạy đồng bộ dữ liệu (Phần 1) (Phần 2)",
+    "slug" : "cau-hinh-thuoc-tinh-script-va-dong-bo-du-lieu-ph-phan-2",
+    "start_id" : "S0282",
+    "end_id" : "S0314",
+    "start" : 2665.94,
+    "end" : 2889.3,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 2665.94,
+      "end" : 2889.3,
+      "file" : "04_cau-hinh-thuoc-tinh-script-va-dong-bo-du-lieu-ph/04_cau-hinh-thuoc-tinh-script-va-dong-bo-du-lieu-ph_Phan2.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_12",
+    "section_no" : 2,
+    "section" : "02_thuc-hanh-ket-noi-supabase-va-google-apps-script",
+    "topic_no" : 12,
+    "topic" : "Cấu hình thuộc tính script và chạy đồng bộ dữ liệu (Phần 2)",
+    "slug" : "cau-hinh-thuoc-tinh-script-va-dong-bo-du-lieu-ph",
+    "start_id" : "S0315",
+    "end_id" : "S0363",
+    "start" : 2889.3,
+    "end" : 3261.28,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 2889.3,
+      "end" : 3261.28,
+      "file" : "05_cau-hinh-thuoc-tinh-script-va-dong-bo-du-lieu-ph.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_13",
+    "section_no" : 3,
+    "section" : "03_thiet-lap-canh-bao-tu-dong-ve-bieu-do-dashboard",
+    "topic_no" : 13,
+    "topic" : "Cấu hình Bộ kích hoạt thời gian (Trigger) gửi Email tự động",
+    "slug" : "cau-hinh-bo-kich-hoat-thoi-gian-gui-email-tu-don",
+    "start_id" : "S0364",
+    "end_id" : "S0411",
+    "start" : 3261.28,
+    "end" : 3606.74,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 3261.28,
+      "end" : 3606.74,
+      "file" : "01_cau-hinh-bo-kich-hoat-thoi-gian-gui-email-tu-don.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_14",
+    "section_no" : 3,
+    "section" : "03_thiet-lap-canh-bao-tu-dong-ve-bieu-do-dashboard",
+    "topic_no" : 14,
+    "topic" : "Xây dựng bảng tổng hợp thống kê và biểu đồ trên Google Sheets",
+    "slug" : "xay-dung-bang-tong-hop-thong-ke-va-bieu-do",
+    "start_id" : "S0412",
+    "end_id" : "S0453",
+    "start" : 3606.74,
+    "end" : 3936.75,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 3606.74,
+      "end" : 3936.75,
+      "file" : "02_xay-dung-bang-tong-hop-thong-ke-va-bieu-do.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_15",
+    "section_no" : 3,
+    "section" : "03_thiet-lap-canh-bao-tu-dong-ve-bieu-do-dashboard",
+    "topic_no" : 15,
+    "topic" : "Mở rộng ứng dụng nhúng Webhook và thu thập dữ liệu web (Phần 1)",
+    "slug" : "mo-rong-ung-dung-nhung-webhook-va-thu-thap-du-li-phan-1",
+    "start_id" : "S0454",
+    "end_id" : "S0473",
+    "start" : 3936.75,
+    "end" : 4178.23,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 3936.75,
+      "end" : 4178.23,
+      "file" : "03_mo-rong-ung-dung-nhung-webhook-va-thu-thap-du-li/03_mo-rong-ung-dung-nhung-webhook-va-thu-thap-du-li_Phan1.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_16",
+    "section_no" : 3,
+    "section" : "03_thiet-lap-canh-bao-tu-dong-ve-bieu-do-dashboard",
+    "topic_no" : 16,
+    "topic" : "Mở rộng ứng dụng nhúng Webhook và thu thập dữ liệu web (Phần 2)",
+    "slug" : "mo-rong-ung-dung-nhung-webhook-va-thu-thap-du-li-phan-2",
+    "start_id" : "S0474",
+    "end_id" : "S0502",
+    "start" : 4178.23,
+    "end" : 4405.42,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 4178.23,
+      "end" : 4405.42,
+      "file" : "03_mo-rong-ung-dung-nhung-webhook-va-thu-thap-du-li/03_mo-rong-ung-dung-nhung-webhook-va-thu-thap-du-li_Phan2.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_17",
+    "section_no" : 4,
+    "section" : "04_ly-thuyet-chuyen-sau-ky-thuat-go-loi",
+    "topic_no" : 17,
+    "topic" : "Quản lý khóa API và an toàn bảo mật biến môi trường",
+    "slug" : "quan-ly-khoa-api-va-an-toan-bao-mat-bien-moi-tru",
+    "start_id" : "S0503",
+    "end_id" : "S0537",
+    "start" : 4405.42,
+    "end" : 4595.8,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 4405.42,
+      "end" : 4595.8,
+      "file" : "01_quan-ly-khoa-api-va-an-toan-bao-mat-bien-moi-tru.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_18",
+    "section_no" : 4,
+    "section" : "04_ly-thuyet-chuyen-sau-ky-thuat-go-loi",
+    "topic_no" : 18,
+    "topic" : "Demo tích hợp Google Text-to-Speech API vào ứng dụng",
+    "slug" : "demo-tich-hop-google-text-to-speech-api",
+    "start_id" : "S0538",
+    "end_id" : "S0586",
+    "start" : 4595.8,
+    "end" : 4992.91,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 4595.8,
+      "end" : 4992.91,
+      "file" : "02_demo-tich-hop-google-text-to-speech-api.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_19",
+    "section_no" : 4,
+    "section" : "04_ly-thuyet-chuyen-sau-ky-thuat-go-loi",
+    "topic_no" : 19,
+    "topic" : "Tổng kết quy trình tự động hóa và kiểm tra Log thực thi",
+    "slug" : "tong-ket-quy-trinh-tu-dong-hoa-va-kiem-tra-log",
+    "start_id" : "S0587",
+    "end_id" : "S0614",
+    "start" : 4992.91,
+    "end" : 5192.72,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 4992.91,
+      "end" : 5192.72,
+      "file" : "03_tong-ket-quy-trinh-tu-dong-hoa-va-kiem-tra-log.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_20",
+    "section_no" : 4,
+    "section" : "04_ly-thuyet-chuyen-sau-ky-thuat-go-loi",
+    "topic_no" : 20,
+    "topic" : "Kỹ thuật gỡ lỗi ứng dụng web bằng Tab Network trong DevTools",
+    "slug" : "ky-thuat-go-loi-ung-dung-web-bang-tab-network",
+    "start_id" : "S0615",
+    "end_id" : "S0665",
+    "start" : 5192.72,
+    "end" : 5485.16,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 5192.72,
+      "end" : 5485.16,
+      "file" : "04_ky-thuat-go-loi-ung-dung-web-bang-tab-network.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_21",
+    "section_no" : 4,
+    "section" : "04_ly-thuyet-chuyen-sau-ky-thuat-go-loi",
+    "topic_no" : 21,
+    "topic" : "Phân biệt lỗi Frontend/Backend để viết AI Prompt chính xác",
+    "slug" : "phan-biet-loi-frontend-backend-de-viet-ai-prompt",
+    "start_id" : "S0666",
+    "end_id" : "S0696",
+    "start" : 5485.16,
+    "end" : 5738.31,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 5485.16,
+      "end" : 5738.31,
+      "file" : "05_phan-biet-loi-frontend-backend-de-viet-ai-prompt.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_22",
+    "section_no" : 5,
+    "section" : "05_hoi-dap-q-a-tong-ket-bai-giang",
+    "topic_no" : 22,
+    "topic" : "Q&A: Thiết kế hệ thống phân quyền (RBAC) Admin và Customer",
+    "slug" : "qa-thiet-ke-he-thong-phan-quyen-rbac",
+    "start_id" : "S0697",
+    "end_id" : "S0745",
+    "start" : 5738.31,
+    "end" : 6039.1,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 5738.31,
+      "end" : 6039.1,
+      "file" : "01_qa-thiet-ke-he-thong-phan-quyen-rbac.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_23",
+    "section_no" : 5,
+    "section" : "05_hoi-dap-q-a-tong-ket-bai-giang",
+    "topic_no" : 23,
+    "topic" : "Q&A: Rủi ro lộ dữ liệu và chiến lược tách bạch Backend",
+    "slug" : "qa-rui-ro-lo-du-lieu-va-chien-luoc-tach-bach-bac",
+    "start_id" : "S0746",
+    "end_id" : "S0799",
+    "start" : 6039.1,
+    "end" : 6230.28,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 6039.1,
+      "end" : 6230.28,
+      "file" : "02_qa-rui-ro-lo-du-lieu-va-chien-luoc-tach-bach-bac.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_24",
+    "section_no" : 5,
+    "section" : "05_hoi-dap-q-a-tong-ket-bai-giang",
+    "topic_no" : 24,
+    "topic" : "Q&A: Tích hợp cổng thanh toán CPay và xử lý Webhook",
+    "slug" : "qa-tich-hop-cong-thanh-toan-cpay-va-xu-ly-webhoo",
+    "start_id" : "S0800",
+    "end_id" : "S0837",
+    "start" : 6230.28,
+    "end" : 6439.05,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 6230.28,
+      "end" : 6439.05,
+      "file" : "03_qa-tich-hop-cong-thanh-toan-cpay-va-xu-ly-webhoo.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_25",
+    "section_no" : 5,
+    "section" : "05_hoi-dap-q-a-tong-ket-bai-giang",
+    "topic_no" : 25,
+    "topic" : "Q&A: Lưu ý bảo mật thông tin và tiêu chuẩn OWASP Top 10",
+    "slug" : "qa-luu-y-bao-mat-thong-tin-va-tieu-chuan-owasp-t",
+    "start_id" : "S0838",
+    "end_id" : "S0875",
+    "start" : 6439.05,
+    "end" : 6625.59,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 6439.05,
+      "end" : 6625.59,
+      "file" : "04_qa-luu-y-bao-mat-thong-tin-va-tieu-chuan-owasp-t.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_26",
+    "section_no" : 5,
+    "section" : "05_hoi-dap-q-a-tong-ket-bai-giang",
+    "topic_no" : 26,
+    "topic" : "Q&A: Tránh quá tải kiến thức bảo mật và quản lý phạm vi dự án",
+    "slug" : "qa-tranh-qua-tai-kien-thuc-bao-mat-va-quan-ly-ph",
+    "start_id" : "S0876",
+    "end_id" : "S0914",
+    "start" : 6625.59,
+    "end" : 6883.89,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 6625.59,
+      "end" : 6883.89,
+      "file" : "05_qa-tranh-qua-tai-kien-thuc-bao-mat-va-quan-ly-ph.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_27",
+    "section_no" : 5,
+    "section" : "05_hoi-dap-q-a-tong-ket-bai-giang",
+    "topic_no" : 27,
+    "topic" : "Q&A: Xử lý bài toán trùng lặp giao dịch và phản hồi Timeout",
+    "slug" : "qa-xu-ly-bai-toan-trung-lap-giao-dich-va-timeout",
+    "start_id" : "S0915",
+    "end_id" : "S0950",
+    "start" : 6883.89,
+    "end" : 7026.74,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 6883.89,
+      "end" : 7026.74,
+      "file" : "06_qa-xu-ly-bai-toan-trung-lap-giao-dich-va-timeout.mp4"
+    } ]
+  }, {
+    "id" : "seg_ai_28",
+    "section_no" : 5,
+    "section" : "05_hoi-dap-q-a-tong-ket-bai-giang",
+    "topic_no" : 28,
+    "topic" : "Kinh nghiệm đối soát thực tế và Tổng kết khóa học",
+    "slug" : "kinh-nghiem-doi-soat-thuc-te-va-tong-ket-khoa-ho",
+    "start_id" : "S0951",
+    "end_id" : "S0978",
+    "start" : 7026.74,
+    "end" : 7191.4,
+    "parts" : [ {
+      "part" : 1,
+      "start" : 7026.74,
+      "end" : 7191.4,
+      "file" : "07_kinh-nghiem-doi-soat-thuc-te-va-tong-ket-khoa-ho.mp4"
+    } ]
+  } ]
+}

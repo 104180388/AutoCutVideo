@@ -241,6 +241,53 @@ class VideoControllerTest {
         Assertions.assertEquals(HttpStatus.NOT_FOUND, res.getStatusCode());
     }
 
+    /**
+     * F20: user có thể là email khi client chưa có id.
+     *
+     * <p>Test cũ dùng {@code "peaks_user"} — không có '@' nên {@code isSafeSlug} trả true
+     * và lỗi bị che. Nhưng {@code saveProject} LỌC '@' thành '_' rồi ghi thư mục, còn
+     * {@code getPeaks} lại TỪ CHỐI '@' bằng 400 — hai bên lệch nhau nên sóng âm luôn
+     * rơi về bản giả (fallback sin/cos) dù file đã ghi xong.
+     *
+     * <p>Test này ghi bằng email rồi đọc lại bằng đúng email đó: phải ra 200 và đúng
+     * dữ liệu, không phải 400.
+     */
+    @Test
+    @DisplayName("getPeaks đọc được peaks.json khi user là email (không trả 400)")
+    void testGetPeaks_AcceptsEmailUser() throws Exception {
+        String emailUser = "toan.nguyen@autocut.ai";
+        String lesson = "peaks_email_lesson";
+
+        Map<String, Object> req = new java.util.HashMap<>();
+        req.put("user", emailUser);
+        req.put("lesson", lesson);
+        req.put("segments", java.util.List.of(Map.of("id", "seg_1", "start", 0.0, "end", 10.0)));
+        req.put("peaks", java.util.List.of(5, 30, 90, 60));
+
+        Assertions.assertEquals(HttpStatus.OK, controller.saveProject(req).getStatusCode());
+
+        ResponseEntity<?> res = controller.getPeaks(lesson, emailUser, null);
+        Assertions.assertEquals(HttpStatus.OK, res.getStatusCode(),
+                "user dạng email phải đọc được, không được 400 — nếu 400 thì sóng âm luôn là bản giả");
+
+        com.fasterxml.jackson.databind.JsonNode node =
+                (com.fasterxml.jackson.databind.JsonNode) res.getBody();
+        Assertions.assertNotNull(node, "phải trả về nội dung peaks.json");
+        Assertions.assertTrue(node.has("peaks"));
+        Assertions.assertEquals(4, node.get("peaks").size());
+        Assertions.assertEquals(90, node.get("peaks").get(2).asInt());
+
+        // Dọn dẹp — thư mục dùng bản đã lọc '@' -> '_', giống saveProject
+        String safeUser = emailUser.replaceAll("[^a-zA-Z0-9._-]", "_");
+        java.nio.file.Path projectRoot = com.autocut.service.PythonRuntime.resolveProjectRoot();
+        java.nio.file.Path userDir = projectRoot.resolve("output").resolve("users")
+                .resolve(safeUser).resolve(lesson);
+        java.nio.file.Files.deleteIfExists(userDir.resolve("peaks.json"));
+        java.nio.file.Files.deleteIfExists(userDir.resolve("segments.json"));
+        java.nio.file.Files.deleteIfExists(userDir.resolve("project.json"));
+        java.nio.file.Files.deleteIfExists(userDir);
+    }
+
     @Test
     @DisplayName("getPeaks chặn đường dẫn tuyệt đối ở tham số video")
     void testGetPeaks_BlocksAbsoluteVideoPath() {
@@ -585,5 +632,133 @@ class VideoControllerTest {
         ));
         Assertions.assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, failRes.getStatusCode());
         Assertions.assertTrue(String.valueOf(failRes.getBody()).contains("FFmpeg exit 1"));
+    }
+
+    @Test
+    void testStreamVideo_OpenEndedRange_CapsChunkAt2MB() throws Exception {
+        String fakeHash = "e".repeat(64);
+        Path uploadDir = Paths.get("uploads");
+        Files.createDirectories(uploadDir);
+        Path fakeVideo = uploadDir.resolve(fakeHash + "_seek_range_test.mp4");
+        int totalSize = 3 * 1024 * 1024; // 3 MB
+        Files.write(fakeVideo, new byte[totalSize]);
+
+        try {
+            org.springframework.mock.web.MockHttpServletResponse mockResp =
+                    new org.springframework.mock.web.MockHttpServletResponse();
+            controller.streamVideo(fakeHash, "bytes=0-", mockResp);
+
+            Assertions.assertEquals(HttpStatus.PARTIAL_CONTENT.value(), mockResp.getStatus());
+            Assertions.assertEquals("bytes", mockResp.getHeader("Accept-Ranges"));
+            Assertions.assertEquals(
+                    "bytes 0-" + (2 * 1024 * 1024 - 1) + "/" + totalSize,
+                    mockResp.getHeader("Content-Range")
+            );
+            Assertions.assertEquals(2 * 1024 * 1024, mockResp.getContentAsByteArray().length);
+        } finally {
+            Files.deleteIfExists(fakeVideo);
+        }
+    }
+
+    @Test
+    @DisplayName("Upload trả về thời lượng THẬT từ ffprobe, không hard-code 60 giây, và không bịa câu thoại")
+    void testUploadReportsRealDurationAndNoFakeSentence() throws Exception {
+        Path dir = Files.createTempDirectory("upload_dur");
+        Path sample = dir.resolve("clip_7s.mp4");
+        try {
+            Process p = new ProcessBuilder(
+                    "ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                    "-i", "color=c=navy:s=160x120:d=7", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", sample.toString()
+            ).redirectErrorStream(true).start();
+            boolean ok = p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0;
+            Assumptions.assumeTrue(ok && Files.size(sample) > 0, "Cần ffmpeg để tạo video mẫu 7 giây");
+
+            MockMultipartFile mediaFile = new MockMultipartFile(
+                    "file", "clip_that_7s.mp4", "video/mp4", Files.readAllBytes(sample));
+            ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(mediaFile);
+            Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
+            Map<String, Object> body = response.getBody();
+            Assertions.assertNotNull(body);
+
+            Object dur = body.get("duration");
+            Assertions.assertNotNull(dur, "Response upload phải trả về thời lượng thật ở khóa `duration`");
+            double duration = ((Number) dur).doubleValue();
+            Assertions.assertTrue(Math.abs(duration - 7.0) < 0.6,
+                    "Thời lượng trả về phải xấp xỉ 7 giây, nhận được: " + duration);
+
+            Object transcriptObj = body.get("transcript");
+            Assertions.assertNotNull(transcriptObj);
+            List<?> sentences = (transcriptObj instanceof TranscriptDTO dto)
+                    ? dto.sentences()
+                    : (List<?>) ((Map<?, ?>) transcriptObj).get("sentences");
+            Assertions.assertTrue(sentences == null || sentences.isEmpty(),
+                    "Không được sinh câu thoại giả khi chưa bóc băng thật");
+
+            String sha256 = (String) body.get("sha256");
+            String transcriptFile = (String) body.get("transcript_file");
+            if (sha256 != null) {
+                Files.deleteIfExists(Paths.get("uploads", sha256 + "_clip_that_7s.mp4"));
+                Files.deleteIfExists(Paths.get("..", "uploads", sha256 + "_clip_that_7s.mp4"));
+            }
+            if (transcriptFile != null) {
+                Files.deleteIfExists(Paths.get(transcriptFile));
+                Files.deleteIfExists(Paths.get("..", transcriptFile));
+            }
+        } finally {
+            Files.deleteIfExists(sample);
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    @Test
+    @DisplayName("Render async=true trả về 202 Accepted + jobId và hoàn tất qua /export-status/{jobId}")
+    void testRenderSegments_AsyncMode_ReturnsAcceptedAndCompletesViaStatusPolling() throws Exception {
+        com.autocut.video.VideoCutter mockCutter = Mockito.mock(com.autocut.video.VideoCutter.class);
+        com.autocut.video.VideoConcat mockConcat = Mockito.mock(com.autocut.video.VideoConcat.class);
+        VideoController mockController = new VideoController(
+                cacheService, configService, r2Service, videoRepository, mockCutter, mockConcat
+        );
+        Mockito.when(mockCutter.cut(Mockito.anyString(), Mockito.anyString(), Mockito.anyDouble(), Mockito.anyDouble()))
+                .thenAnswer(inv -> com.autocut.video.CutResult.success(
+                        inv.getArgument(0), inv.getArgument(1),
+                        inv.getArgument(2), inv.getArgument(3), 12L, 256L));
+
+        ResponseEntity<?> accepted = mockController.renderSegments(Map.of(
+                "video", "https://example.com/async_test.mp4",
+                "lesson", "BaiTestAsync",
+                "autoConcat", false,
+                "segments", List.of(Map.of("slug", "seg1", "start", 0.0, "end", 10.0))
+        ), true);
+
+        Assertions.assertEquals(HttpStatus.ACCEPTED, accepted.getStatusCode());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> acceptedBody = (Map<String, Object>) accepted.getBody();
+        Assertions.assertNotNull(acceptedBody);
+        String jobId = String.valueOf(acceptedBody.get("jobId"));
+        Assertions.assertFalse(jobId.isBlank());
+
+        Map<String, Object> statusBody = null;
+        for (int i = 0; i < 30; i++) {
+            ResponseEntity<?> statusRes = mockController.getExportJobStatus(jobId);
+            Assertions.assertEquals(HttpStatus.OK, statusRes.getStatusCode());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = (Map<String, Object>) statusRes.getBody();
+            statusBody = body;
+            if ("COMPLETED".equals(body.get("status")) || "ERROR".equals(body.get("status"))) {
+                break;
+            }
+            Thread.sleep(25);
+        }
+
+        Assertions.assertNotNull(statusBody);
+        Assertions.assertEquals("COMPLETED", statusBody.get("status"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> result = (Map<String, Object>) statusBody.get("result");
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals(1, result.get("totalRendered"));
+
+        ResponseEntity<?> notFound = mockController.getExportJobStatus("non-existent-job-id");
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, notFound.getStatusCode());
     }
 }

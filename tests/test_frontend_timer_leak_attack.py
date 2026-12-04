@@ -10,6 +10,59 @@ def read_frontend_page_content() -> str:
     return FRONTEND_PAGE_PATH.read_text(encoding="utf-8")
 
 
+def extract_body(content: str, header_pattern: str) -> str | None:
+    """Lấy thân một hàm bằng cách ĐẾM NGOẶC, không dùng regex non-greedy.
+
+    Vì sao: `re.search(r"...\\{(.*?)\\n\\s*\\}\\s*;")` dừng ở dấu `};` ĐẦU TIÊN, nên
+    khi thân hàm có arrow function lồng bên trong (ví dụ `const runRenderWorker =
+    async () => {...};` trong handleRender) thì nó cắt cụt ngay tại đó và không bao
+    giờ nhìn thấy `finally` nằm sau. Test báo "thiếu finally" trong khi code có đủ —
+    đỏ giả, và người sửa sẽ đi tìm lỗi ở nơi không có lỗi.
+
+    Cách làm: tìm vị trí mở ngoặc của thân hàm, rồi đi tiếp cho tới khi số `{` và `}`
+    cân bằng. Bỏ qua ngoặc nằm trong chuỗi và template literal để không đếm nhầm.
+    """
+    match = re.search(header_pattern, content, re.DOTALL)
+    if not match:
+        return None
+
+    # Vị trí `{` mở đầu thân hàm: ngoặc cuối cùng trong phần header khớp được.
+    start = content.rfind("{", match.start(), match.end())
+    if start == -1:
+        return None
+
+    depth = 0
+    i = start
+    n = len(content)
+    in_string: str | None = None
+    while i < n:
+        ch = content[i]
+
+        if in_string:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_string:
+                in_string = None
+            i += 1
+            continue
+
+        if ch in ("'", '"', "`"):
+            in_string = ch
+            i += 1
+            continue
+
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return content[start + 1:i]
+        i += 1
+
+    return None
+
+
 class TestFrontendTimerLeakAttack:
     """Bộ test tấn công (Attack / Stress Tests) phát hiện lỗ hổng rò rỉ bộ nhớ (Memory Leak)
 
@@ -27,9 +80,11 @@ class TestFrontendTimerLeakAttack:
         content = read_frontend_page_content()
 
         # Trích xuất toàn bộ thân hàm handleAnalyzeAI (hỗ trợ cả tham số như forceRefresh từ PR #14)
-        match = re.search(r"const\s+handleAnalyzeAI\s*=\s*useCallback\(async\s*\([^)]*\)\s*=>\s*\{(.*?)\n\s*\}\s*,\s*\[", content, re.DOTALL)
-        assert match, "Không tìm thấy hàm handleAnalyzeAI trong page.tsx!"
-        func_body = match.group(1)
+        func_body = extract_body(
+            content,
+            r"const\s+handleAnalyzeAI\s*=\s*useCallback\(async\s*\([^)]*\)\s*=>\s*\{",
+        )
+        assert func_body is not None, "Không tìm thấy hàm handleAnalyzeAI trong page.tsx!"
 
         # Kiểm tra xem có khối try...finally bao bọc tiến trình phân tích AI không
         has_try = "try {" in func_body or "try{" in func_body
@@ -58,9 +113,11 @@ class TestFrontendTimerLeakAttack:
         """
         content = read_frontend_page_content()
 
-        match = re.search(r"const\s+handleAnalyzeAI\s*=\s*useCallback\(async\s*\([^)]*\)\s*=>\s*\{(.*?)\n\s*\}\s*,\s*\[", content, re.DOTALL)
-        assert match, "Không tìm thấy hàm handleAnalyzeAI trong page.tsx!"
-        func_body = match.group(1)
+        func_body = extract_body(
+            content,
+            r"const\s+handleAnalyzeAI\s*=\s*useCallback\(async\s*\([^)]*\)\s*=>\s*\{",
+        )
+        assert func_body is not None, "Không tìm thấy hàm handleAnalyzeAI trong page.tsx!"
 
         # Kiểm tra xem ticker có bị gán trực tiếp vào biến cục bộ const ticker không
         has_dangling_local_ticker = bool(re.search(r"const\s+ticker\s*=\s*setInterval", func_body))
@@ -82,9 +139,8 @@ class TestFrontendTimerLeakAttack:
         """
         content = read_frontend_page_content()
 
-        match = re.search(r"const\s+handleRender\s*=\s*async\s*\(\)\s*=>\s*\{(.*?)\n\s*\}\s*;", content, re.DOTALL)
-        assert match, "Không tìm thấy hàm handleRender trong page.tsx!"
-        func_body = match.group(1)
+        func_body = extract_body(content, r"const\s+handleRender\s*=\s*async\s*\(\)\s*=>\s*\{")
+        assert func_body is not None, "Không tìm thấy hàm handleRender trong page.tsx!"
 
         # Tìm khối finally trong handleRender
         finally_match = re.search(r"finally\s*\{(.*?)\}", func_body, re.DOTALL)
@@ -131,16 +187,17 @@ class TestFrontendTimerLeakAttack:
         content = read_frontend_page_content()
 
         # Kiểm tra trong handleRender
-        match_render = re.search(r"const\s+handleRender\s*=\s*async\s*\(\)\s*=>\s*\{(.*?)\n\s*\}\s*;", content, re.DOTALL)
-        assert match_render, "Không tìm thấy hàm handleRender!"
-        func_render = match_render.group(1)
+        func_render = extract_body(content, r"const\s+handleRender\s*=\s*async\s*\(\)\s*=>\s*\{")
+        assert func_render is not None, "Không tìm thấy hàm handleRender!"
 
         has_render_pre_clear = bool(re.search(r"if\s*\(\s*renderTimerRef\.current\s*\)\s*clearInterval\s*\(\s*renderTimerRef\.current\s*\)", func_render))
 
         # Kiểm tra trong handleAnalyzeAI (hỗ trợ cả tham số forceRefresh từ PR #14)
-        match_analyze = re.search(r"const\s+handleAnalyzeAI\s*=\s*useCallback\(async\s*\([^)]*\)\s*=>\s*\{(.*?)\n\s*\}\s*,\s*\[", content, re.DOTALL)
-        assert match_analyze, "Không tìm thấy hàm handleAnalyzeAI!"
-        func_analyze = match_analyze.group(1)
+        func_analyze = extract_body(
+            content,
+            r"const\s+handleAnalyzeAI\s*=\s*useCallback\(async\s*\([^)]*\)\s*=>\s*\{",
+        )
+        assert func_analyze is not None, "Không tìm thấy hàm handleAnalyzeAI!"
 
         has_analyze_pre_clear = bool(re.search(r"if\s*\(\s*progressTimerRef\.current\s*\)\s*clearInterval", func_analyze))
         has_ticker_pre_clear = bool(re.search(r"if\s*\(\s*analyzeTickerRef\.current\s*\)\s*clearInterval", func_analyze))

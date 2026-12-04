@@ -10,6 +10,7 @@ import {
   Save,
   RefreshCw,
   LogOut,
+  LogIn,
   User as UserIcon,
   KeyRound,
   ChevronDown,
@@ -303,6 +304,20 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
               <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
               <span className="hidden md:inline">Quản trị</span>
             </button>
+          )}
+
+          {/* Chưa đăng nhập: vẫn dùng Studio được, đây chỉ là lời mời nâng hạn mức */}
+          {!user && (
+            <div className="relative pl-2 border-l border-slate-200/80 dark:border-white/10">
+              <button
+                onClick={() => router.push("/login")}
+                title="Đăng nhập để có hạn mức cao hơn khi phân tích AI và xuất video"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 transition cursor-pointer shadow-sm"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Đăng nhập</span>
+              </button>
+            </div>
           )}
 
           {/* User Account Dropdown with Avatar */}

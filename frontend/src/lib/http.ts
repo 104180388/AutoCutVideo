@@ -1,3 +1,5 @@
+import { readRateLimitError, RATE_LIMITED_EVENT } from "./rateLimitFeedback.ts";
+
 const rawBase =
   process.env.NEXT_PUBLIC_API_URL ||
   (typeof window !== "undefined" ? "/api/video" : "http://localhost:8080/api/video");
@@ -107,6 +109,10 @@ export async function refreshSession(): Promise<AuthSessionPayload | null> {
 
 /**
  * Wrapper fetch có Bearer token trong bộ nhớ, credentials cookie và tự động refresh 1 lần khi 401.
+ *
+ * <p>F06: gặp 429 thì phát một sự kiện {@code autocut:ratelimited} để giao diện hiện
+ * thông báo, và <b>không tự thử lại</b> — thử lại sẽ đốt thêm lượt và làm người
+ * dùng chờ lâu hơn.
  */
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const buildHeaders = (token: string | null): Headers => {
@@ -136,7 +142,26 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
     }
   }
 
+  if (res.status === 429) {
+    notifyRateLimited(res);
+  }
+
   return res;
+}
+
+/**
+ * Phát sự kiện 429. Đọc body ở đây nhưng dùng {@code clone()} để chỗ gọi vẫn đọc
+ * được body như thường — nếu không, lỗi 429 sẽ hiện ra là "không đọc được JSON".
+ */
+function notifyRateLimited(res: Response): void {
+  void (async () => {
+    const parsed = await readRateLimitError(res);
+    if (!parsed) return;
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(
+      new CustomEvent(RATE_LIMITED_EVENT, { detail: parsed })
+    );
+  })();
 }
 
 export async function requestAuthTicket(
