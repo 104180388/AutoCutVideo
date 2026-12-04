@@ -77,6 +77,8 @@ public class SecurityConfig {
                                 "/api/v1/auth/login",
                                 "/api/v1/auth/refresh",
                                 "/api/v1/auth/logout").permitAll()
+                        .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+                        .requestMatchers("/api/v1/ai/**").authenticated()
                         // Các endpoint yêu cầu biết "ai đang gọi" thì vẫn phải đăng nhập:
                         // /api/v1/auth/me, change-password và /tickets cần danh tính thật.
                         .requestMatchers("/api/v1/auth/**").authenticated()

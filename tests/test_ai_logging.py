@@ -502,3 +502,20 @@ def test_cli_main_transcription_defines_whisper_start(monkeypatch, tmp_path):
 
     # Nếu whisper_start chưa được khai báo trước khi bóc băng, dòng tính whisper_elapsed sẽ quăng NameError
     cli_mod.main()
+
+
+def test_config_loader_honors_process_ai_keys_when_flagged(monkeypatch, tmp_path):
+    """Kiểm tra: Khi backend Spring gắn AUTOCUT_USE_PROCESS_AI_KEYS=true, key từ DB truyền qua env phải thắng .env."""
+    import importlib
+    import backend.ai.config_loader as config_loader
+
+    monkeypatch.setenv("AUTOCUT_USE_PROCESS_AI_KEYS", "true")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza_db_runtime_override_key")
+    monkeypatch.setenv("WHISPER_API_KEY", "gsk_db_runtime_override_key")
+    try:
+        importlib.reload(config_loader)
+        assert config_loader.default_ai_config.gemini_api_key == "AIza_db_runtime_override_key"
+        assert config_loader.default_ai_config.whisper_api_key == "gsk_db_runtime_override_key"
+    finally:
+        monkeypatch.delenv("AUTOCUT_USE_PROCESS_AI_KEYS", raising=False)
+        importlib.reload(config_loader)

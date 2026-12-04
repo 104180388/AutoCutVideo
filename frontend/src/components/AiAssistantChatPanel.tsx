@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import type { JoinedVideoClip, Segment, Sentence } from "@/types";
+import { fetchAvailableAiProviders, sendAiChatBackend } from "@/lib/admin";
 import {
   Send,
   Sparkles,
@@ -113,6 +114,22 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
   onUndo,
   onSeek,
 }) => {
+  const [fallbackProvider, setFallbackProvider] = useState<string>("groq");
+
+  useEffect(() => {
+    let active = true;
+    fetchAvailableAiProviders().then((items) => {
+      if (!active || items.length === 0) return;
+      const available = items.find((item) => Boolean(item.available));
+      if (available?.chatModelId) {
+        setFallbackProvider(available.chatModelId);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: "msg_1",
@@ -487,6 +504,40 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
     setIsLoading(true);
 
     try {
+      let data: {
+        reply?: string;
+        provider?: string;
+        missingKey?: boolean;
+        actions?: ChatTimelineAction[];
+        seekActions?: SeekAction[];
+        rejectedReasons?: string[];
+        requiresConfirmation?: boolean;
+      };
+
+      const callBackendFallback = async () =>
+        sendAiChatBackend({
+          messages: currentHistory.map((m) => ({
+            role: (m.sender === "user" ? "user" : "assistant") as "user" | "assistant",
+            content: m.text,
+          })),
+          model: fallbackProvider,
+          videoContext: {
+            videoTitle,
+            segments: segments.map((s) => ({
+              id: s.id,
+              topic: s.topic,
+              start: s.start,
+              end: s.end,
+            })),
+            transcript: sentences.map((s) => ({
+              id: s.id,
+              text: s.text,
+              start: s.start,
+              end: s.end,
+            })),
+          },
+        });
+
       const resp = await apiFetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -560,12 +611,41 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
         if (limited) {
           throw new RateLimitedInChat(limited.message);
         }
-        throw new Error(`Mã lỗi HTTP: ${resp.status}`);
-      }
-
-      const data = await resp.json();
-      if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
-        return;
+        const fallbackRes = await callBackendFallback();
+        if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
+          return;
+        }
+        if (fallbackRes.ok && !fallbackRes.missingKey && fallbackRes.reply) {
+          data = {
+            reply: fallbackRes.reply,
+            provider: fallbackRes.provider || ASSISTANT_LABEL,
+            actions: [],
+            seekActions: [],
+            rejectedReasons: [],
+          };
+        } else {
+          throw new Error(`Mã lỗi HTTP: ${resp.status}`);
+        }
+      } else {
+        data = await resp.json();
+        if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
+          return;
+        }
+        if (data.missingKey) {
+          const fallbackRes = await callBackendFallback();
+          if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
+            return;
+          }
+          if (fallbackRes.ok && !fallbackRes.missingKey && fallbackRes.reply) {
+            data = {
+              reply: fallbackRes.reply,
+              provider: fallbackRes.provider || ASSISTANT_LABEL,
+              actions: [],
+              seekActions: [],
+              rejectedReasons: [],
+            };
+          }
+        }
       }
 
       const botReply = data.reply || "Xin lỗi, hiện tại mình chưa nhận được phản hồi từ mô hình AI.";
@@ -625,7 +705,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             ? `⏳ Bạn đã gửi quá nhiều tin nhắn, vui lòng chờ rồi thử lại. (${
                 (err as Error).message
               })`
-            : "⚠️ Không thể kết nối tới Trợ lý AI. Bạn vui lòng kiểm tra lại kết nối mạng hoặc thử lại sau nhé!",
+            : "⚠️ Không thể kết nối tới Trợ lý AI. Bạn vui lòng kiểm tra lại kết nối mạng, API key trong mục Quản trị hoặc thử lại sau nhé!",
           provider: "Hệ thống",
         },
       ]);
