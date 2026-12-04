@@ -67,17 +67,17 @@ describe("AiAssistantChatPanel — nhánh 429 sau khi gộp develop", () => {
   });
 
   it("vẫn giữ luồng chatActions của develop (không ghi đè mất)", () => {
-    // Phải kiểm ĐÚNG ĐIỀU KIỆN áp dụng, không chỉ sự tồn tại của applyChatActions:
-    // gộp ẩu thường đổi điều kiện thành `if (false)` mà lời gọi vẫn còn nguyên.
+    // Updated spec (feature/chatbot_segment_edit): mọi thao tác chỉnh sửa phân đoạn đều bắt buộc
+    // dừng ở trạng thái "pending" chờ người dùng xác nhận (không còn auto-apply) trước khi gọi applyChatActions.
     assert.match(
       src,
-      /if \(proposedActions\.length > 0 && !requiresConfirmation\) \{/,
-      "điều kiện áp dụng ngay phải còn đúng"
+      /const nextStatus: ProposalStatus \| undefined =\s*proposedActions\.length > 0 \? "pending" : undefined;/,
+      "mọi đề xuất chỉnh sửa phân đoạn phải dừng ở trạng thái pending chờ xác nhận"
     );
     assert.match(
       src,
-      /const autoRes = applyChatActions\(segments, proposedActions, \{/,
-      "phải còn gọi applyChatActions bên trong nhánh đó"
+      /const result = applyChatActions\(segments, (?:target|pendingMsg)\.proposedActions, \{/,
+      "phải còn gọi applyChatActions khi người dùng xác nhận"
     );
     assert.match(
       src,

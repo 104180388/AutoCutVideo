@@ -45,6 +45,14 @@ describe("chatLogger", () => {
       "CONTEXT_LIMIT"
     );
     assert.equal(classifyChatError({ status: 503, errorBody: "Service Unavailable" }), "SERVER_ERROR");
+    assert.equal(
+      classifyChatError({ error: new DOMException("The operation was aborted due to timeout", "TimeoutError") }),
+      "TIMEOUT"
+    );
+    assert.equal(
+      classifyChatError({ error: new DOMException("Aborted", "AbortError") }),
+      "TIMEOUT"
+    );
     assert.equal(classifyChatError({ error: new TypeError("fetch failed") }), "NETWORK_ERROR");
   });
 
@@ -104,7 +112,7 @@ describe("chatLogger", () => {
       assert.match(content, /AutoCut\.Chatbot - INFO - \[CHAT-REQ #abc123\]/);
       assert.match(content, /AutoCut\.Chatbot - WARN - \[CHAT-TRUNCATED #abc123\]/);
 
-      // Trigger rotation with a tiny maxBytes threshold
+      // Trigger atomic rename rotation with a tiny maxBytes threshold
       for (let i = 0; i < 10; i++) {
         writeChatLog("INFO", `CHAT-BURST #${i}`, "x".repeat(80), {
           projectRoot: tmpRoot,
@@ -114,6 +122,9 @@ describe("chatLogger", () => {
       }
       const stat = fs.statSync(logPath);
       assert.ok(stat.size <= 600, `Expected rotated log file to stay bounded, got ${stat.size} bytes`);
+      const archivePath = `${logPath}.1`;
+      assert.equal(fs.existsSync(archivePath), true, "Atomic rename rotation should archive previous log into .1 file");
+      assert.ok(fs.statSync(archivePath).size > 0, "Archived log file should retain prior entries");
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -132,5 +143,16 @@ describe("chatLogger", () => {
     assert.match(routeSrc, /CHAT-DONE/);
     assert.match(routeSrc, /CHAT-FAILED/);
     assert.match(routeSrc, /TOOL_USE_FAILED/);
+
+    const loggerSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, "..", "src/lib/chatLogger.ts"),
+      "utf-8"
+    );
+    assert.match(loggerSrc, /fs\.renameSync\(/);
+    assert.doesNotMatch(
+      loggerSrc,
+      /fs\.rmSync\(backupPath/,
+      "rotateLogIfNeeded must rely on atomic renameSync without deleting .1 beforehand"
+    );
   });
 });
