@@ -649,13 +649,13 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
       {/* 2. Multi-Track Timeline Canvas with Red Playhead */}
       <div className="flex bg-white/40 dark:bg-black/30 overflow-x-auto overflow-y-auto relative flex-1 min-h-0">
         {/* Left Track Names: "Nội dung" and "Âm thanh" */}
-        <div className="w-28 bg-white/60 dark:bg-black/40 backdrop-blur-xs shrink-0 flex flex-col select-none z-20 pl-4 pr-2 border-r border-slate-200/80 dark:border-white/10 sticky left-0 text-slate-800 dark:text-slate-100">
+        <div className="min-w-36 w-auto bg-white/60 dark:bg-black/40 backdrop-blur-xs shrink-0 flex flex-col select-none z-20 pl-3 pr-2 border-r border-slate-200/80 dark:border-white/10 sticky left-0 text-slate-800 dark:text-slate-100">
           {/* Ruler space */}
           <div className="h-8" />
 
           {/* Video Sequence Strip Label */}
           {joinedVideos && joinedVideos.length > 1 && (
-            <div className="h-6 flex items-center text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+            <div className="min-h-6 py-0.5 flex items-center text-[11px] font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
               Ghép ({joinedVideos.length} video)
             </div>
           )}

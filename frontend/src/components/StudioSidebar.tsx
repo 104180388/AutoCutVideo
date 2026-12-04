@@ -13,27 +13,42 @@ import {
   Lock,
   Crown,
   TableProperties,
+  PanelLeftClose,
 } from "lucide-react";
 
 interface StudioSidebarProps {
   activeTab: "studio" | "table";
+  isVisible?: boolean;
   onTabChange: (tab: "studio" | "table") => void;
   onOpenTranscriptDrawer: () => void;
   onOpenVideoLibrary?: () => void;
+  onToggleVisibility?: () => void;
 }
 
 export const StudioSidebar: React.FC<StudioSidebarProps> = ({
   activeTab,
+  isVisible = true,
   onTabChange,
   onOpenTranscriptDrawer,
   onOpenVideoLibrary,
+  onToggleVisibility,
 }) => {
+  const controlTabIndex = isVisible ? 0 : -1;
+
   return (
-    <aside className="w-14 bg-white/70 dark:bg-black/50 backdrop-blur-md border-r border-slate-200/80 dark:border-white/10 flex flex-col items-center justify-between py-4 select-none shrink-0 z-30 transition-colors duration-200">
+    <aside
+      aria-hidden={!isVisible}
+      className={`bg-white/70 dark:bg-black/50 backdrop-blur-md flex flex-col items-center justify-between py-4 select-none shrink-0 z-30 overflow-hidden transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none ${
+        isVisible
+          ? "w-14 opacity-100 border-r border-slate-200/80 dark:border-white/10"
+          : "w-0 opacity-0 border-r-0 pointer-events-none invisible"
+      }`}
+    >
       {/* Top icon group */}
       <div className="flex flex-col items-center gap-2.5 w-full">
         {/* Studio View */}
         <button
+          tabIndex={controlTabIndex}
           onClick={() => onTabChange("studio")}
           title="Studio Dựng Video (Giao diện chính)"
           className={`p-2.5 rounded-xl transition ${
@@ -47,6 +62,7 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
 
         {/* Table Review View (B9) */}
         <button
+          tabIndex={controlTabIndex}
           onClick={() => onTabChange("table")}
           title="Bảng Duyệt Phân Đoạn (B9)"
           className={`p-2.5 rounded-xl transition ${
@@ -62,6 +78,7 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
 
         {/* AI Magic Segment */}
         <button
+          tabIndex={controlTabIndex}
           title="Tự động phân đoạn AI (B4 LLM)"
           className="p-2.5 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 transition"
         >
@@ -70,6 +87,7 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
 
         {/* Transcript document */}
         <button
+          tabIndex={controlTabIndex}
           onClick={onOpenTranscriptDrawer}
           title="Tra cứu Transcript Whisper (B2)"
           className="p-2.5 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 transition relative"
@@ -80,6 +98,7 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
 
         {/* Audio Waveform */}
         <button
+          tabIndex={controlTabIndex}
           title="Khoảng lặng âm thanh & Điểm cắt (B3)"
           className="p-2.5 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 transition"
         >
@@ -88,6 +107,7 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
 
         {/* Bot AI */}
         <button
+          tabIndex={controlTabIndex}
           title="Trợ lý LLM Phân đoạn"
           className="p-2.5 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 transition"
         >
@@ -96,6 +116,7 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
 
         {/* Video Library Drawer */}
         <button
+          tabIndex={controlTabIndex}
           onClick={onOpenVideoLibrary}
           title="Kho Video Dự Án (Đã sửa, Chưa sửa, Mới thêm)"
           className="p-2.5 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 transition relative group"
@@ -106,6 +127,7 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
 
         {/* Subtitles */}
         <button
+          tabIndex={controlTabIndex}
           title="Phụ đề & Chapters"
           className="p-2.5 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 transition"
         >
@@ -115,7 +137,21 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
 
       {/* Bottom icon group */}
       <div className="flex flex-col items-center gap-2.5 w-full">
+        {onToggleVisibility && (
+          <button
+            type="button"
+            tabIndex={controlTabIndex}
+            onClick={onToggleVisibility}
+            title="Ẩn thanh Sidebar trái"
+            aria-label="Ẩn thanh Sidebar trái"
+            className="p-2.5 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-white/70 dark:hover:bg-white/10 transition cursor-pointer"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        )}
+
         <button
+          tabIndex={controlTabIndex}
           title="Cấu hình hệ thống"
           className="p-2.5 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/10 transition"
         >
@@ -123,6 +159,7 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
         </button>
 
         <button
+          tabIndex={controlTabIndex}
           title="Khóa dự án"
           className="p-2.5 rounded-xl text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 transition"
         >
