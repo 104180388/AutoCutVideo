@@ -87,9 +87,15 @@ class AuthControllerIntegrationTest {
         @Test
         @DisplayName("AC-1..AC-4: /api/video/list khong token -> 401; login dung -> 200 JWT -> /api/video/list -> 200")
         void protectedEndpointRequiresJwtAndLoginIssuesValidToken() throws Exception {
-                mvc.perform(get("/api/video/list"))
+                // F06: /api/video/list mở cho guest, nên endpoint bảo vệ mẫu là /auth/me —
+                // nó cần danh tính thật, không thể trả lời cho người chưa đăng nhập.
+                mvc.perform(get("/api/v1/auth/me"))
                                 .andExpect(status().isUnauthorized())
                                 .andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
+
+                // Người chưa đăng nhập vẫn đọc được danh sách video (mở có chủ đích).
+                mvc.perform(get("/api/video/list"))
+                                .andExpect(status().isOk());
 
                 UserEntity user = createTestUser("MatKhau123", false);
 

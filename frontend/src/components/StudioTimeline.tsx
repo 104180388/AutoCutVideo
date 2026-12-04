@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Segment, TranscriptData, JoinedVideoClip } from "@/types";
 import { formatTime, slugify, splitSegment } from "@/lib/utils";
+import { computeScrubTime } from "@/lib/playbackSync";
 import {
   toggleSelectedSegmentId,
   reconcileSelectedSegmentIds,
@@ -216,12 +217,18 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [togglePlay, currentTime, totalDuration, onSeek, onUndo, onRedo, canUndo, canRedo]);
 
+  const getTargetTimeFromPointer = (clientX: number): number => {
+    const el = timelineContainerRef.current;
+    if (!el) return currentTime;
+    const rect = el.getBoundingClientRect();
+    const padRight = typeof window !== "undefined" ? parseFloat(window.getComputedStyle(el).paddingRight) || 0 : 0;
+    return computeScrubTime(clientX, rect.left, rect.width, padRight, totalDuration);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !timelineContainerRef.current) return;
     setIsScrubbing(true);
-    const rect = timelineContainerRef.current.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const targetTime = Number((ratio * totalDuration).toFixed(1));
+    const targetTime = getTargetTimeFromPointer(e.clientX);
     onSeek(targetTime);
 
     const targetSeg = segments.find((s) => targetTime >= s.start && targetTime <= s.end);
@@ -237,17 +244,12 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!timelineContainerRef.current) return;
-    const rect = timelineContainerRef.current.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const targetTime = Number((ratio * totalDuration).toFixed(1));
-
-    if (isScrubbing) {
-      onSeek(targetTime);
-      const targetSeg = segments.find((s) => targetTime >= s.start && targetTime <= s.end);
-      if (targetSeg) {
-        onSelectSegment(targetSeg.id);
-      }
+    if (!isScrubbing || !timelineContainerRef.current) return;
+    const targetTime = getTargetTimeFromPointer(e.clientX);
+    onSeek(targetTime);
+    const targetSeg = segments.find((s) => targetTime >= s.start && targetTime <= s.end);
+    if (targetSeg) {
+      onSelectSegment(targetSeg.id);
     }
   };
 
@@ -694,11 +696,13 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           style={{ minWidth: `${Math.max(100, zoomLevel)}%` }}
-          className={`flex-1 flex flex-col relative select-none pr-6 ${
+          className={`flex-1 flex flex-col select-none pr-6 ${
             isScrubbing ? "cursor-ew-resize" : "cursor-pointer"
           }`}
         >
+          <div className="relative flex-1 flex flex-col">
           {/* Top Ruler Bar */}
           <div className="h-8 relative text-xs font-mono font-medium text-slate-500 dark:text-slate-400 flex items-center overflow-hidden border-b border-slate-200/80 dark:border-white/10">
             {rulerTicks.map((tick, i) => (
@@ -727,6 +731,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                 return (
                   <div
                     key={v.id || `joined_${vIdx}`}
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => onSeek(v.startOffset)}
                     style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
                     className={`absolute top-0.5 bottom-0.5 px-2 rounded-md text-[11px] font-bold flex items-center gap-1.5 border truncate shadow-2xs cursor-pointer hover:brightness-95 active:scale-[0.99] transition-all select-none ${
@@ -771,6 +776,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                 className="absolute top-1 bottom-1 px-0.5 z-0"
               >
                 <div
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSeek(gap.end);
@@ -812,15 +818,17 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                     onClick={(e) => {
                       e.stopPropagation();
                       onSelectSegment(seg.id);
-                      onSeek(seg.start);
-                      // Mở Modal chi tiết phân đoạn khi click
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onSelectSegment(seg.id);
                       if (onOpenSegmentDetail) {
                         onOpenSegmentDetail(seg, idx + 1);
                       }
                     }}
                     title={`#${idx + 1} ${seg.topic} (${formatTime(seg.end - seg.start)}) ${
                       isAppendedSeg ? "[Nối tiếp]" : ""
-                    } - Nhấp để xem chi tiết`}
+                    } - Nhấp để tua tại chỗ • Nhấp đúp để xem chi tiết`}
                     className={`w-full h-full rounded-xl border transition-all duration-150 flex flex-col justify-between p-2.5 cursor-pointer shadow-2xs overflow-hidden select-none ${
                       isChecked
                         ? "bg-amber-50 dark:bg-amber-950/50 border-amber-500 dark:border-amber-400 ring-2 ring-amber-400/70 z-10 shadow-xs"
@@ -965,6 +973,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
             <div className="w-4 h-4 bg-[#ef4444] rounded-full shadow-md -mt-0.5 ring-2 ring-white" />
             {/* Red vertical needle line */}
             <div className="w-[2px] bg-[#ef4444] flex-1" />
+          </div>
           </div>
         </div>
       </div>

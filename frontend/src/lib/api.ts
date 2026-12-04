@@ -385,8 +385,14 @@ export async function resolveProtectedDownloadSelectedZipUrl(
   return getDownloadSelectedZipUrl(cleanLesson, paths, user, ticket || undefined);
 }
 
-export async function resolveProtectedStreamUrl(url: string): Promise<string> {
-  if (!url || !url.includes("/api/video/stream/") || url.includes("ticket=")) {
+export async function resolveProtectedStreamUrl(
+  url: string,
+  forceRefresh = false
+): Promise<string> {
+  if (!url || !url.includes("/api/video/stream/")) {
+    return url;
+  }
+  if (!forceRefresh && url.includes("ticket=")) {
     return url;
   }
   const match = url.match(/\/api\/video\/stream\/([a-fA-F0-9]{64})/);
@@ -394,8 +400,12 @@ export async function resolveProtectedStreamUrl(url: string): Promise<string> {
   const hash = match[1];
   const ticket = await requestAuthTicket("STREAM", hash);
   if (!ticket) return url;
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}ticket=${encodeURIComponent(ticket)}`;
+
+  const baseUrl = url
+    .replace(/([?&])ticket=[^&]*&?/g, "$1")
+    .replace(/[?&]$/, "");
+  const sep = baseUrl.includes("?") ? "&" : "?";
+  return `${baseUrl}${sep}ticket=${encodeURIComponent(ticket)}`;
 }
 
 /**

@@ -55,6 +55,7 @@ public class SecurityConfig {
             HttpSecurity http,
             JwtAuthFilter jwtAuthFilter,
             TicketAuthFilter ticketAuthFilter,
+            com.autocut.ratelimit.RateLimitFilter rateLimitFilter,
             CorsConfigurationSource corsConfigurationSource) throws Exception {
 
         http
@@ -76,10 +77,20 @@ public class SecurityConfig {
                                 "/api/v1/auth/login",
                                 "/api/v1/auth/refresh",
                                 "/api/v1/auth/logout").permitAll()
-                        .anyRequest().authenticated()
+                        // Các endpoint yêu cầu biết "ai đang gọi" thì vẫn phải đăng nhập:
+                        // /api/v1/auth/me, change-password và /tickets cần danh tính thật.
+                        .requestMatchers("/api/v1/auth/**").authenticated()
+                        // F06: phần còn lại mở cho cả người chưa đăng nhập. Hàng rào giới hạn
+                        // nằm ở RateLimitFilter với bảng riêng cho guest (analyze 1/ngày,
+                        // render 2/ngày) — chặt hơn hẳn user đã đăng nhập.
+                        .anyRequest().permitAll()
                 )
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterAfter(ticketAuthFilter, JwtAuthFilter.class);
+                .addFilterAfter(ticketAuthFilter, JwtAuthFilter.class)
+                // F06: đặt SAU hai filter xác thực, vì phải biết người gọi là ai mới
+                // chọn được khoá theo userId. Đặt trước thì mọi request đều bị coi là
+                // ẩn danh và khoá theo IP — cả lớp học chung NAT sẽ đè lên nhau.
+                .addFilterAfter(rateLimitFilter, com.autocut.auth.TicketAuthFilter.class);
 
         return http.build();
     }

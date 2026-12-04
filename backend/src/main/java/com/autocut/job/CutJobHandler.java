@@ -3,37 +3,34 @@ package com.autocut.job;
 import com.autocut.dto.Models.CutClipInfo;
 import com.autocut.dto.Models.CutJobStatus;
 import com.autocut.dto.Models.CutRequestDTO;
-import com.autocut.dto.Models.Segment;
 import com.autocut.service.BatchVideoCutService;
-import com.autocut.video.CutResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Chạy job cắt video: mỗi phân đoạn thành một clip.
+ * Chạy job cắt video: mỗi phân đoạn thành một clip, cắt song song nhiều clip.
  *
- * <p><b>Vì sao gọi thẳng {@code videoCutter.cut} chứ không {@code submitCutJob}:</b>
- * {@code submitCutJob} chỉ đẩy việc vào thread pool riêng của
- * {@link BatchVideoCutService} rồi trả về ngay. Handler khi đó không biết clip
- * đã cắt xong hay chưa, nên {@code fileSizeBytes} và {@code executionTimeMs}
- * luôn bằng 0, {@code localPath} luôn null, và không ghi được {@code video_parts}.
- * Job báo COMPLETED trong khi chưa có tệp nào.
+ * <p><b>Vì sao không dùng {@code submitCutJob}:</b> hàm đó chỉ đẩy việc vào thread
+ * pool riêng rồi trả về ngay. Handler khi đó không biết clip đã cắt xong hay chưa,
+ * nên {@code fileSizeBytes} và {@code executionTimeMs} luôn bằng 0, {@code localPath}
+ * luôn null, và không ghi được {@code video_parts}. Job báo COMPLETED trong khi chưa
+ * có tệp nào.
  *
- * <p><b>Huỷ:</b> kiểm {@link JobContext#isCancelRequested()} <b>giữa hai clip</b>.
- * Clip đang cắt dở vẫn hoàn tất để không để lại tệp hỏng, rồi mới dừng; các clip
- * đã xong được giữ nguyên (AC-5). Trả {@link #CANCELLED} để
- * {@link JobWorker} ghi CANCELLED và trả lại hạn mức — không được báo COMPLETED,
- * vì như vậy sẽ chốt chỗ hạn mức như một lần chạy thành công.
+ * <p><b>Cắt song song:</b> giao cho {@link BatchVideoCutService#cutAllClips}, hàm này
+ * trả về khi TẤT CẢ clip đã xong nên số liệu vẫn thật, và tự ghi {@code video_parts}
+ * cho từng clip. Pool nằm trong {@code CutConfig} theo AD-10, không tạo ở đây.
+ *
+ * <p><b>Huỷ:</b> {@link JobContext#isCancelRequested()} được kiểm ở đầu mỗi clip.
+ * Clip đang cắt dở vẫn hoàn tất để không để lại tệp hỏng trên đĩa. Trả
+ * {@link #CANCELLED} để {@link JobWorker} ghi CANCELLED và trả lại hạn mức — không
+ * được báo COMPLETED, vì như vậy sẽ chốt chỗ hạn mức như một lần chạy thành công.
  */
 @Component
 public class CutJobHandler implements JobHandler {
@@ -63,10 +60,7 @@ public class CutJobHandler implements JobHandler {
             throw new IllegalArgumentException("Danh sách phân đoạn cắt không được để trống.");
         }
 
-        List<Segment> segments = request.segments();
-        int total = segments.size();
-        List<CutClipInfo> clips = new ArrayList<>();
-
+        int total = request.segments().size();
         ctx.updateProgress(0, "Chuẩn bị cắt " + total + " phân đoạn");
 
         File sourceFile = cutService.resolveSourceVideoFile(request.videoName());
@@ -75,64 +69,31 @@ public class CutJobHandler implements JobHandler {
                     "Không tìm thấy tệp video nguồn: " + request.videoName());
         }
 
-        for (int i = 0; i < total; i++) {
-            if (ctx.isCancelRequested()) {
-                log.info("Job {} nhận yêu cầu huỷ — dừng sau {} clip", ctx.getJobId(), clips.size());
-                return resultJson(CutJobStatus.FAILED, clips,
-                        "Đã huỷ theo yêu cầu sau " + clips.size() + "/" + total + " clip",
-                        CANCELLED);
-            }
-
-            Segment seg = segments.get(i);
-            int percent = (int) Math.round((i * 100.0) / total);
-            String topicLabel = seg.topic() != null && !seg.topic().isBlank()
-                    ? seg.topic()
-                    : ("phân đoạn " + (i + 1));
-            ctx.updateProgress(percent, "Đang cắt clip " + (i + 1) + "/" + total + ": " + topicLabel);
-
-            Path outputPath = cutService.clipOutputPath(request, i + 1, seg);
-
-            CutResult cutRes;
-            try {
-                cutRes = cutService.cutOneClip(sourceFile, outputPath, seg, request.totalDuration());
-            } catch (Exception ex) {
-                throw new RetryableJobException("CUT_FAILED",
-                        "Không cắt được phân đoạn " + (i + 1) + ": " + ex.getMessage(), ex);
-            }
-
-            if (!cutRes.success()) {
-                // Cắt hỏng là lỗi tạm thời (đĩa đầy, ffmpeg bận) — để worker thử lại.
-                throw new RetryableJobException("CUT_FAILED",
-                        "Cắt phân đoạn " + (i + 1) + " thất bại: " + cutRes.errorMessage());
-            }
-
-            long fileSize = Files.exists(outputPath) ? Files.size(outputPath) : 0L;
-            clips.add(new CutClipInfo(
-                    i + 1,                                    // index
-                    outputPath.getFileName().toString(),      // name
-                    seg.topic(),                              // topic
-                    seg.start(),                              // start
-                    seg.end(),                                // end
-                    cutRes.start(),                           // paddedStart
-                    cutRes.end(),                             // paddedEnd
-                    fileSize,                                 // fileSizeBytes — số thật
-                    cutRes.executionTimeMs(),                 // executionTimeMs — số thật
-                    null,                                     // url — presigned khi tải (AD-3)
-                    outputPath.toAbsolutePath().toString()    // localPath
-            ));
-
-            // Ghi video_parts ngay sau mỗi clip (AC-10). Lỗi ghi DB không được làm
-            // hỏng cả job: clip đã có trên đĩa, chỉ thiếu bản ghi phụ.
-            try {
-                cutService.upsertVideoPart(ctx.getVideoId(), i + 1, seg, outputPath, fileSize);
-            } catch (Exception ex) {
-                log.warn("Job {}: không ghi được video_parts cho clip {}: {}",
-                        ctx.getJobId(), i + 1, ex.getMessage());
-            }
+        BatchVideoCutService.CutOutcome outcome;
+        try {
+            outcome = cutService.cutAllClips(
+                    request,
+                    sourceFile,
+                    ctx.getVideoId(),
+                    ctx::isCancelRequested,
+                    ctx::updateProgress);
+        } catch (com.autocut.service.CutClipException ex) {
+            // Dịch sang lỗi có thể thử lại: đĩa đầy hay ffmpeg bận là tạm thời,
+            // worker nên thử lại thay vì đánh FAILED luôn.
+            throw new RetryableJobException(ex.getCode(), ex.getMessage(), ex);
         }
 
-        ctx.updateProgress(100, "Đã cắt xong " + total + " clip");
-        return resultJson(CutJobStatus.COMPLETED, clips, "Hoàn tất " + total + " clip", null);
+        List<CutClipInfo> clips = outcome.clips();
+        if (outcome.cancelled()) {
+            log.info("Job {} nhận yêu cầu huỷ — dừng sau {} clip", ctx.getJobId(), clips.size());
+            return resultJson(CutJobStatus.FAILED, clips,
+                    "Đã huỷ theo yêu cầu sau " + clips.size() + "/" + total + " clip",
+                    CANCELLED);
+        }
+
+        ctx.updateProgress(100, "Đã cắt xong " + clips.size() + " clip");
+        return resultJson(CutJobStatus.COMPLETED, clips,
+                "Hoàn tất " + clips.size() + "/" + total + " clip", null);
     }
 
     private String resultJson(CutJobStatus status, List<CutClipInfo> clips, String message, String error)

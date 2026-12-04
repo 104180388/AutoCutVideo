@@ -1,17 +1,45 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
-import { Segment, Sentence } from "@/types";
+import type { JoinedVideoClip, Segment, Sentence } from "@/types";
 import {
   Send,
   Sparkles,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Loader2,
   Bot,
   RefreshCw,
+  Timer as TimerIcon,
+  Check,
+  X,
+  RotateCcw,
+  Clock,
+  AlertTriangle,
 } from "lucide-react";
+import { describeRetryAfter, readRateLimitError } from "@/lib/rateLimitFeedback";
+import {
+  applyChatActions,
+  classifyConfirmationIntent,
+  describeChatAction,
+  type ChatActionPreview,
+  type ChatTimelineAction,
+  type SeekAction,
+} from "@/lib/chatActions";
+import { formatTime } from "@/lib/utils";
+
+export type ProposalStatus = "pending" | "applied" | "cancelled" | "superseded" | "failed";
+
+/**
+ * Lỗi riêng cho trường hợp bị giới hạn tần suất, để phần hiển thị phân biệt được
+ * với lỗi mạng — hai thứ cần câu thông báo khác nhau.
+ */
+class RateLimitedInChat extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RateLimitedInChat";
+  }
+}
 
 export interface ChatMessage {
   id: string;
@@ -19,49 +47,68 @@ export interface ChatMessage {
   text: string;
   timestamp?: string;
   provider?: string;
+  proposedActions?: ChatTimelineAction[];
+  actionPreviews?: ChatActionPreview[];
+  proposalStatus?: ProposalStatus;
+  proposalNote?: string;
+  seekActions?: SeekAction[];
+  rejectedReasons?: string[];
 }
-
-export type AiProvider = "groq" | "gemini" | "chatgpt" | "claude";
 
 interface AiAssistantChatPanelProps {
   segments: Segment[];
   videoTitle: string;
+  lesson?: string;
   activeSegmentId?: string;
+  currentTime?: number;
+  totalDuration?: number;
+  joinedVideos?: JoinedVideoClip[];
   sentences?: Sentence[];
   isAnalyzing?: boolean;
+  /** F06 — số giây còn phải chờ sau khi bị 429; nút Phân tích AI bị khoá tới khi hết. */
+  rateLimitWaitSeconds?: number;
+  canUndo?: boolean;
   onAnalyzeAI?: () => void;
   onReAnalyzeAI?: () => void;
-  onMergeSegments?: (segIndex1: number, segIndex2: number) => void;
-  onSplitSegment?: (segId: string) => void;
+  onApplySegments?: (
+    newSegments: Segment[],
+    options?: {
+      action?: "delete" | "merge" | "update";
+      focusSegmentId?: string;
+      summary?: string;
+    }
+  ) => void;
+  onUndo?: () => void;
+  onSeek?: (time: number) => void;
   onOpenSegmentDetail?: (segment: Segment, index: number) => void;
 }
 
-const AI_MODELS: { id: AiProvider; name: string; badge: string; iconBg: string }[] = [
-  { id: "groq", name: "Groq Llama", badge: "Siêu tốc", iconBg: "bg-orange-500" },
-  { id: "gemini", name: "Gemini", badge: "Google", iconBg: "bg-blue-500" },
-  { id: "chatgpt", name: "ChatGPT", badge: "OpenAI", iconBg: "bg-emerald-600" },
-  { id: "claude", name: "Claude AI", badge: "Anthropic", iconBg: "bg-purple-600" },
-];
+const ASSISTANT_LABEL = "Trợ lý AI";
 
 export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
   segments,
   videoTitle,
+  lesson,
+  activeSegmentId,
+  currentTime,
+  totalDuration,
+  joinedVideos = [],
   sentences = [],
   isAnalyzing = false,
+  rateLimitWaitSeconds = 0,
+  canUndo = false,
   onAnalyzeAI,
   onReAnalyzeAI,
-  onMergeSegments,
+  onApplySegments,
+  onUndo,
+  onSeek,
 }) => {
-  const [selectedModel, setSelectedModel] = useState<AiProvider>("groq");
-  const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: "msg_1",
       sender: "bot",
       text: `Xin chào! Mình là Trợ lý AI AutoCut. Mình đã phân tích video "${videoTitle || "hiện tại"}" và chia thành ${segments.length} phân đoạn. Bạn muốn chỉnh sửa, tóm tắt hay gộp phân đoạn nào?`,
-      provider: "Groq Llama",
+      provider: ASSISTANT_LABEL,
     },
   ]);
 
@@ -74,7 +121,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
           id: `msg_${Date.now()}`,
           sender: "bot",
           text: `Xin chào! Mình là Trợ lý AI AutoCut. Đã nạp video "${videoTitle}" (${segments.length} phân đoạn). Bạn muốn chỉnh sửa, tóm tắt hay gộp phân đoạn nào?`,
-          provider: "Groq Llama",
+          provider: ASSISTANT_LABEL,
         },
       ]);
     }
@@ -177,71 +224,173 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
     scrollToBottom();
   }, [messages, isLoading]);
 
-  // Close dropdown on outside click
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setIsModelDropdownOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  const lastAppliedMsgId = [...messages]
+    .reverse()
+    .find((m) => m.proposalStatus === "applied")?.id;
 
-  // Xác nhận gộp phân đoạn 2 và 3
-  const handleConfirmMerge = () => {
-    if (onMergeSegments) {
-      onMergeSegments(1, 2);
+  const handleConfirmProposal = (msgId: string) => {
+    const target = messages.find((m) => m.id === msgId);
+    if (!target || target.proposalStatus !== "pending" || !target.proposedActions?.length) {
+      return;
     }
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `user_${Date.now()}`,
-        sender: "user",
-        text: "Xác nhận gộp phân đoạn 2 và 3",
-      },
-      {
-        id: `bot_${Date.now()}`,
-        sender: "bot",
-        text: "✓ Đã gộp thành công phân đoạn #2 và #3 thành một clip trên timeline!",
-        provider: AI_MODELS.find((m) => m.id === selectedModel)?.name,
-      },
-    ]);
+
+    const result = applyChatActions(segments, target.proposedActions, {
+      totalDuration,
+      joinedVideos,
+      sentences,
+    });
+
+    if (!result.ok) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? { ...m, proposalStatus: "failed", proposalNote: result.reason }
+            : m
+        )
+      );
+      return;
+    }
+
+    onApplySegments?.(result.segments, {
+      action: result.primaryActionType,
+      focusSegmentId: result.focusSegmentId,
+      summary: result.summary,
+    });
+
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId
+          ? { ...m, proposalStatus: "applied", proposalNote: result.summary }
+          : m
+      )
+    );
   };
 
-  // Tách thêm phân đoạn
-  const handleSplitMore = () => {
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `user_${Date.now()}`,
-        sender: "user",
-        text: "Tách thêm phân đoạn",
-      },
-      {
-        id: `bot_${Date.now()}`,
-        sender: "bot",
-        text: "Bạn hãy kéo con trỏ Playhead đỏ trên thanh timeline đến vị trí mong muốn, sau đó bấm nút 'Cắt' ✂ trên thanh công cụ nhé!",
-        provider: AI_MODELS.find((m) => m.id === selectedModel)?.name,
-      },
-    ]);
+  const handleCancelProposal = (msgId: string) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId && m.proposalStatus === "pending"
+          ? {
+              ...m,
+              proposalStatus: "cancelled",
+              proposalNote: "Đã hủy đề xuất. Timeline giữ nguyên.",
+            }
+          : m
+      )
+    );
   };
 
-  // Tóm tắt video
+  const handleUndoProposal = (msgId: string) => {
+    if (!canUndo || !onUndo) return;
+    onUndo();
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              proposalStatus: "cancelled",
+              proposalNote: "Đã hoàn tác thay đổi này.",
+            }
+          : m
+      )
+    );
+  };
+
+  // Gợi ý nhanh đi qua quy trình AI Đề xuất -> Xác nhận
+  const handleSuggestMerge = () => {
+    sendPromptToAi(
+      "Kiểm tra danh sách phân đoạn hiện tại và đề xuất xem có cặp phân đoạn liền kề nào nên gộp thành 1 không."
+    );
+  };
+
+  const handleSuggestSplit = () => {
+    sendPromptToAi(
+      "Đề xuất vị trí tách hợp lý cho phân đoạn đang chọn (hoặc phân đoạn dài nhất) giúp tôi."
+    );
+  };
+
   const handleSummarizeVideo = () => {
     sendPromptToAi("Tóm tắt các phân đoạn chính và nội dung quan trọng của video này giúp tôi.");
   };
 
-  // Gửi tin nhắn thực tế qua API /api/chat
+  // Gửi tin nhắn thực tế qua API /api/chat (hoặc xử lý xác nhận tự nhiên cho đề xuất đang chờ)
   const sendPromptToAi = async (promptText: string) => {
     const trimmed = promptText.trim();
     if (!trimmed || isLoading) return;
 
+    const now = Date.now();
     const userMsg: ChatMessage = {
-      id: `user_${Date.now()}`,
+      id: `user_${now}`,
       sender: "user",
       text: trimmed,
     };
+
+    const pendingMsg = [...messages]
+      .reverse()
+      .find((m) => m.proposalStatus === "pending" && m.proposedActions && m.proposedActions.length > 0);
+
+    if (pendingMsg?.proposedActions) {
+      const intent = classifyConfirmationIntent(trimmed);
+      if (intent === "confirm") {
+        const result = applyChatActions(segments, pendingMsg.proposedActions, {
+          totalDuration,
+          joinedVideos,
+          sentences,
+        });
+        if (result.ok) {
+          onApplySegments?.(result.segments, {
+            action: result.primaryActionType,
+            focusSegmentId: result.focusSegmentId,
+            summary: result.summary,
+          });
+        }
+        setInputText("");
+        setMessages((prev) => [
+          ...prev.map((m) =>
+            m.id === pendingMsg.id
+              ? {
+                  ...m,
+                  proposalStatus: (result.ok ? "applied" : "failed") as ProposalStatus,
+                  proposalNote: result.ok ? result.summary : result.reason,
+                }
+              : m
+          ),
+          userMsg,
+          {
+            id: `bot_${now + 1}`,
+            sender: "bot",
+            text: result.ok
+              ? `✓ Đã áp dụng lên timeline: ${result.summary}. Bạn có thể bấm Hoàn tác hoặc Ctrl+Z nếu muốn quay lại.`
+              : `⚠️ Không thể áp dụng đề xuất vừa rồi: ${result.reason}`,
+            provider: ASSISTANT_LABEL,
+          },
+        ]);
+        return;
+      }
+
+      if (intent === "cancel") {
+        setInputText("");
+        setMessages((prev) => [
+          ...prev.map((m) =>
+            m.id === pendingMsg.id
+              ? {
+                  ...m,
+                  proposalStatus: "cancelled" as ProposalStatus,
+                  proposalNote: "Đã hủy đề xuất. Timeline giữ nguyên.",
+                }
+              : m
+          ),
+          userMsg,
+          {
+            id: `bot_${now + 1}`,
+            sender: "bot",
+            text: "Đã hủy đề xuất vừa rồi. Timeline vẫn giữ nguyên — bạn muốn mình chỉnh theo phương án nào khác không?",
+            provider: ASSISTANT_LABEL,
+          },
+        ]);
+        return;
+      }
+    }
 
     const currentHistory = [...messages, userMsg];
     setMessages(currentHistory);
@@ -253,18 +402,30 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messages: currentHistory.map((m) => ({
-            role: m.sender === "user" ? "user" : "assistant",
-            content: m.text,
-          })),
-          model: selectedModel,
+          messages: currentHistory.map((m) => {
+            let content = m.text;
+            if (m.sender === "bot" && m.proposalStatus === "applied" && m.proposalNote) {
+              content += `\n[Trạng thái hệ thống: Đã áp dụng lên timeline — ${m.proposalNote}]`;
+            } else if (m.sender === "bot" && m.proposalStatus === "cancelled") {
+              content += "\n[Trạng thái hệ thống: Người dùng đã hủy đề xuất này]";
+            }
+            return {
+              role: m.sender === "user" ? "user" : "assistant",
+              content,
+            };
+          }),
           videoContext: {
             videoTitle,
+            lesson,
+            totalDuration,
+            currentTime,
+            activeSegmentId,
             segments: segments.map((s) => ({
               id: s.id,
               topic: s.topic,
               start: s.start,
               end: s.end,
+              videoIndex: s.videoIndex,
             })),
             transcript: sentences.map((s) => ({
               id: s.id,
@@ -277,30 +438,91 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
       });
 
       if (!resp.ok) {
+        // F06 — 429 phải nói rõ là bị giới hạn và còn bao lâu, không phải "mất mạng".
+        const limited = await readRateLimitError(resp);
+        if (limited) {
+          throw new RateLimitedInChat(limited.message);
+        }
         throw new Error(`Mã lỗi HTTP: ${resp.status}`);
       }
 
       const data = await resp.json();
       const botReply = data.reply || "Xin lỗi, hiện tại mình chưa nhận được phản hồi từ mô hình AI.";
+      const proposedActions: ChatTimelineAction[] = Array.isArray(data.actions) ? data.actions : [];
+      const requiresConfirmation = data.requiresConfirmation !== false;
+      const seekActions: SeekAction[] = Array.isArray(data.seekActions) ? data.seekActions : [];
+      const rejectedReasons: string[] = Array.isArray(data.rejectedReasons) ? data.rejectedReasons : [];
+      const actionPreviews = proposedActions.map((act) => describeChatAction(act, segments));
 
+      let nextStatus: ProposalStatus | undefined =
+        proposedActions.length > 0 ? "pending" : undefined;
+      let nextNote: string | undefined;
+
+      // Lệnh rõ ràng, an toàn (requiresConfirmation === false) -> áp dụng ngay lập tức kèm nút Hoàn tác
+      if (proposedActions.length > 0 && !requiresConfirmation) {
+        const autoRes = applyChatActions(segments, proposedActions, {
+          totalDuration,
+          joinedVideos,
+          sentences,
+        });
+        if (autoRes.ok) {
+          onApplySegments?.(autoRes.segments, {
+            action: autoRes.primaryActionType,
+            focusSegmentId: autoRes.focusSegmentId,
+            summary: autoRes.summary,
+          });
+          nextStatus = "applied";
+          nextNote = autoRes.summary;
+        } else {
+          nextStatus = "failed";
+          nextNote = autoRes.reason;
+        }
+      }
+
+      setMessages((prev) => {
+        const updatedPrev =
+          proposedActions.length > 0
+            ? prev.map((m) =>
+                m.proposalStatus === "pending"
+                  ? {
+                      ...m,
+                      proposalStatus: "superseded" as ProposalStatus,
+                      proposalNote: "Đã được thay thế bởi thao tác mới bên dưới.",
+                    }
+                  : m
+              )
+            : prev;
+
+        return [
+          ...updatedPrev,
+          {
+            id: `bot_${Date.now()}`,
+            sender: "bot",
+            text: botReply,
+            provider: data.provider || ASSISTANT_LABEL,
+            proposedActions: proposedActions.length > 0 ? proposedActions : undefined,
+            actionPreviews: actionPreviews.length > 0 ? actionPreviews : undefined,
+            proposalStatus: nextStatus,
+            proposalNote: nextNote,
+            seekActions: seekActions.length > 0 ? seekActions : undefined,
+            rejectedReasons: rejectedReasons.length > 0 ? rejectedReasons : undefined,
+          },
+        ];
+      });
+    } catch (err) {
+      // F06 — bị giới hạn thì hiện tin nhắn riêng, tách khỏi nhánh "mất kết nối"
+      // để người dùng không đi kiểm tra mạng vô ích.
+      const rateLimited = err instanceof RateLimitedInChat;
       setMessages((prev) => [
         ...prev,
         {
           id: `bot_${Date.now()}`,
           sender: "bot",
-          text: botReply,
-          provider: data.provider || AI_MODELS.find((m) => m.id === selectedModel)?.name,
-        },
-      ]);
-    } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `bot_${Date.now()}`,
-          sender: "bot",
-          text: `⚠️ Không thể kết nối tới mô hình ${
-            AI_MODELS.find((m) => m.id === selectedModel)?.name
-          }. Bạn vui lòng kiểm tra lại kết nối mạng hoặc đổi sang mô hình AI khác ở góc trên nhé!`,
+          text: rateLimited
+            ? `⏳ Bạn đã gửi quá nhiều tin nhắn, vui lòng chờ rồi thử lại. (${
+                (err as Error).message
+              })`
+            : "⚠️ Không thể kết nối tới Trợ lý AI. Bạn vui lòng kiểm tra lại kết nối mạng hoặc thử lại sau nhé!",
           provider: "Hệ thống",
         },
       ]);
@@ -313,8 +535,6 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
     if (e) e.preventDefault();
     sendPromptToAi(inputText);
   };
-
-  const currentModelObj = AI_MODELS.find((m) => m.id === selectedModel) || AI_MODELS[0];
 
   if (isCollapsed) {
     return (
@@ -361,7 +581,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
         </div>
       </div>
 
-      {/* Header: Trợ lý AI & Model Selector Dropdown */}
+      {/* Header: Trợ lý AI */}
       <div className="h-12 border-b border-slate-200/80 dark:border-white/10 px-4 flex items-center justify-between bg-white/60 dark:bg-black/40 backdrop-blur-sm shrink-0">
         <div className="flex items-center gap-2">
           <div className="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
@@ -376,49 +596,6 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Góc trên: Model Selector Dropdown cho người dùng chọn AI */}
-          <div className="relative" ref={dropdownRef}>
-            <button
-              onClick={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 border border-slate-200/80 dark:border-white/10 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 transition cursor-pointer shadow-2xs"
-              title="Chọn mô hình AI (ChatGPT, Gemini, Claude, Groq)"
-            >
-              <span className={`w-2.5 h-2.5 rounded-full ${currentModelObj.iconBg}`} />
-              <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">{currentModelObj.name}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 ml-0.5" />
-            </button>
-
-            {isModelDropdownOpen && (
-              <div className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-2xl shadow-xl p-1.5 z-50 animate-in fade-in zoom-in-95 duration-100 text-slate-800 dark:text-slate-100">
-                <div className="px-2.5 py-1 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  Chọn mô hình AI
-                </div>
-                {AI_MODELS.map((item) => (
-                  <button
-                    key={item.id}
-                    onClick={() => {
-                      setSelectedModel(item.id);
-                      setIsModelDropdownOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs sm:text-sm font-medium transition cursor-pointer ${
-                      selectedModel === item.id
-                        ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold"
-                        : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className={`w-2.5 h-2.5 rounded-full ${item.iconBg}`} />
-                      <span className="text-xs sm:text-sm">{item.name}</span>
-                    </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-slate-300 font-semibold">
-                      {item.badge}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
           {/* Nút thu nhỏ / đóng tạm thời để video mở rộng tối đa */}
           <button
             onClick={handleToggleCollapse}
@@ -452,14 +629,23 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             {onAnalyzeAI && (
               <button
                 onClick={onAnalyzeAI}
-                disabled={isAnalyzing}
+                disabled={isAnalyzing || rateLimitWaitSeconds > 0}
                 className="text-xs font-bold px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                title="Phân tích AI để phân đoạn video"
+                title={
+                  rateLimitWaitSeconds > 0
+                    ? `Đã hết lượt phân tích. Chờ ${describeRetryAfter(rateLimitWaitSeconds)} rồi thử lại.`
+                    : "Phân tích AI để phân đoạn video"
+                }
               >
                 {isAnalyzing ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>Đang phân tích...</span>
+                  </>
+                ) : rateLimitWaitSeconds > 0 ? (
+                  <>
+                    <TimerIcon className="w-3.5 h-3.5 text-amber-200" />
+                    <span>Chờ {describeRetryAfter(rateLimitWaitSeconds)}</span>
                   </>
                 ) : (
                   <>
@@ -496,6 +682,147 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
                   </div>
                 )}
                 <div className="whitespace-pre-wrap">{msg.text}</div>
+
+                {/* Cảnh báo nếu AI đề xuất thao tác không hợp lệ trên timeline */}
+                {!isUser && msg.rejectedReasons && msg.rejectedReasons.length > 0 && (
+                  <div className="mt-3 rounded-xl border border-amber-300/80 dark:border-amber-500/40 bg-amber-50/90 dark:bg-amber-950/40 p-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Không thể tự động tạo thao tác:</span>
+                    </div>
+                    {msg.rejectedReasons.map((reason, rIdx) => (
+                      <div key={rIdx}>• {reason}</div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Nút nhảy tới mốc thời gian (read-only) */}
+                {!isUser && msg.seekActions && msg.seekActions.length > 0 && onSeek && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {msg.seekActions.map((seek, sIdx) => (
+                      <button
+                        key={sIdx}
+                        type="button"
+                        onClick={() => onSeek(seek.time)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-700/50 transition cursor-pointer"
+                        title={`Tua tới ${formatTime(seek.time)}`}
+                      >
+                        <Clock className="w-3 h-3" />
+                        <span>
+                          {formatTime(seek.time)}
+                          {seek.label ? ` · ${seek.label}` : ""}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Thẻ xác nhận hành động (Propose -> Confirm -> Execute) */}
+                {!isUser && msg.proposedActions && msg.proposedActions.length > 0 && (
+                  <div className="mt-3 rounded-xl border border-indigo-200/90 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-950/30 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200 uppercase tracking-wide">
+                        {msg.proposalStatus === "applied"
+                          ? "Thao tác trên timeline"
+                          : "Đề xuất chỉnh sửa timeline"}
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                          msg.proposalStatus === "applied"
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
+                            : msg.proposalStatus === "failed"
+                            ? "bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300"
+                            : msg.proposalStatus === "cancelled" || msg.proposalStatus === "superseded"
+                            ? "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                            : "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
+                        }`}
+                      >
+                        {msg.proposalStatus === "applied"
+                          ? "✓ Đã áp dụng"
+                          : msg.proposalStatus === "failed"
+                          ? "Không thể áp dụng"
+                          : msg.proposalStatus === "cancelled"
+                          ? "Đã hủy"
+                          : msg.proposalStatus === "superseded"
+                          ? "Đã thay thế"
+                          : "Chờ xác nhận"}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {(msg.actionPreviews ||
+                        msg.proposedActions.map((act) => describeChatAction(act, segments))
+                      ).map((preview, pIdx) => (
+                        <div
+                          key={pIdx}
+                          className="rounded-lg bg-white/90 dark:bg-slate-900/80 border border-slate-200/80 dark:border-white/10 p-2.5 text-xs space-y-1"
+                        >
+                          <div className="font-bold text-slate-800 dark:text-slate-100">
+                            {preview.title}
+                          </div>
+                          <div className="text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold">Trước:</span> {preview.before}
+                          </div>
+                          <div className="text-indigo-700 dark:text-indigo-300">
+                            <span className="font-semibold">Sau:</span> {preview.after}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {msg.proposalNote && (
+                      <div
+                        className={`text-xs ${
+                          msg.proposalStatus === "failed"
+                            ? "text-rose-600 dark:text-rose-400 font-medium"
+                            : "text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        {msg.proposalNote}
+                      </div>
+                    )}
+
+                    {msg.proposalStatus === "pending" && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmProposal(msg.id)}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Xác nhận thực hiện</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCancelProposal(msg.id)}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-white/10 dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/15 transition cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Hủy</span>
+                        </button>
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                          hoặc nhắn &ldquo;ok&rdquo; / &ldquo;hủy&rdquo;
+                        </span>
+                      </div>
+                    )}
+
+                    {msg.proposalStatus === "applied" &&
+                      msg.id === lastAppliedMsgId &&
+                      canUndo &&
+                      onUndo && (
+                        <div className="pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleUndoProposal(msg.id)}
+                            className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 dark:bg-white/10 dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/15 transition cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Hoàn tác (Undo)</span>
+                          </button>
+                        </div>
+                      )}
+                  </div>
+                )}
               </div>
             </div>
           );
@@ -507,7 +834,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             <div className="bg-white/90 dark:bg-slate-900/85 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/10 rounded-2xl rounded-tl-xs p-3.5 shadow-xs flex items-center gap-2.5 text-sm">
               <Loader2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 animate-spin" />
               <span className="text-sm text-slate-500 dark:text-slate-400 italic">
-                {currentModelObj.name} đang suy nghĩ...
+                Trợ lý AI đang suy nghĩ...
               </span>
             </div>
           </div>
@@ -516,20 +843,26 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
         {/* Quick Action Suggestion Chips */}
         <div className="pt-2 flex flex-wrap gap-2">
           <button
-            onClick={handleConfirmMerge}
-            className="text-xs sm:text-[13px] font-bold px-3.5 py-2 rounded-xl bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/10 shadow-2xs hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition cursor-pointer"
+            type="button"
+            onClick={handleSuggestMerge}
+            disabled={isLoading}
+            className="text-xs sm:text-[13px] font-bold px-3.5 py-2 rounded-xl bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/10 shadow-2xs hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition cursor-pointer disabled:opacity-50"
           >
-            Xác nhận gộp #2 & #3
+            Gợi ý gộp đoạn ngắn
           </button>
           <button
-            onClick={handleSplitMore}
-            className="text-xs sm:text-[13px] font-bold px-3.5 py-2 rounded-xl bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/10 shadow-2xs hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition cursor-pointer"
+            type="button"
+            onClick={handleSuggestSplit}
+            disabled={isLoading}
+            className="text-xs sm:text-[13px] font-bold px-3.5 py-2 rounded-xl bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/10 shadow-2xs hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition cursor-pointer disabled:opacity-50"
           >
-            Tách thêm phân đoạn
+            Gợi ý tách đoạn hiện tại
           </button>
           <button
+            type="button"
             onClick={handleSummarizeVideo}
-            className="text-xs sm:text-[13px] font-bold px-3.5 py-2 rounded-xl bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/10 shadow-2xs hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition cursor-pointer"
+            disabled={isLoading}
+            className="text-xs sm:text-[13px] font-bold px-3.5 py-2 rounded-xl bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/10 shadow-2xs hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition cursor-pointer disabled:opacity-50"
           >
             Tóm tắt video
           </button>
@@ -549,7 +882,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             disabled={isLoading}
-            placeholder={`Hỏi ${currentModelObj.name} về video...`}
+            placeholder="Hỏi Trợ lý AI về video..."
             className="flex-1 text-[15px] sm:text-base bg-transparent outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 py-1.5 disabled:opacity-50"
           />
           <button

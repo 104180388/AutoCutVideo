@@ -29,6 +29,8 @@ import {
   reconcileSelectedSegmentIds,
 } from "@/lib/mergeSelection";
 import { clearAllTimerRefs } from "@/lib/timerManager";
+import { RATE_LIMITED_EVENT, type RateLimitError } from "@/lib/rateLimitFeedback";
+import { syncSingleClipDuration } from "@/lib/playbackSync";
 
 import { StudioSidebar } from "@/components/StudioSidebar";
 import { StudioHeader } from "@/components/StudioHeader";
@@ -323,6 +325,10 @@ export default function Home() {
     message: string;
   } | null>(null);
 
+  // F06 — số giây còn phải chờ sau khi bị 429. Nút "Phân tích AI" bị khoá tới khi
+  // hết số này, thay vì để người dùng bấm và nhận thêm một lần 429 nữa.
+  const [rateLimitWaitSeconds, setRateLimitWaitSeconds] = useState<number>(0);
+
   // Theme background color state (Hỗ trợ hơn 16 màu sáng & tối)
   const [themeBgColor, setThemeBgColor] = useState<string>(DEFAULT_BG_COLOR);
 
@@ -345,12 +351,35 @@ export default function Home() {
     setTimeout(() => setNotification(null), 5000);
   }, []);
 
+  // F06 — lắng nghe 429 từ apiFetch. Đặt ở một chỗ duy nhất nên mọi endpoint (analyze,
+  // upload, render, save…) đều có thông báo, không phải sửa từng hàm gọi.
+  useEffect(() => {
+    const onRateLimited = (event: Event) => {
+      const detail = (event as CustomEvent<RateLimitError>).detail;
+      if (!detail) return;
+      setRateLimitWaitSeconds(detail.retryAfterSeconds);
+      showToast("error", `⏳ ${detail.message}`);
+    };
+    window.addEventListener(RATE_LIMITED_EVENT, onRateLimited);
+    return () => window.removeEventListener(RATE_LIMITED_EVENT, onRateLimited);
+  }, [showToast]);
+
+  // Đếm ngược tới khi gọi lại được. Chạy 1 giây/lần, tự dừng khi về 0.
+  useEffect(() => {
+    if (rateLimitWaitSeconds <= 0) return;
+    const id = setInterval(() => {
+      setRateLimitWaitSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [rateLimitWaitSeconds]);
+
   const handleThemeColorChange = useCallback((color: string) => {
     setThemeBgColor(color);
     showToast("success", `✓ Đã cập nhật màu nền giao diện mới: ${color.toUpperCase()}`);
   }, [showToast]);
 
-  // Check login authentication and restore in-memory JWT via HttpOnly refresh cookie
+  // Khôi phục phiên đăng nhập nếu có. Hệ thống KHÔNG bắt đăng nhập:
+  // khách vẫn dùng Studio, nhưng bị giới hạn chặt hơn (xem backend F06).
   useEffect(() => {
     let active = true;
     const cachedUser = getCurrentUser();
@@ -359,11 +388,7 @@ export default function Home() {
     }
     ensureAuthenticated().then((user) => {
       if (!active) return;
-      if (!user) {
-        router.push("/login");
-      } else {
-        setCurrentUser(user);
-      }
+      setCurrentUser(user ?? null);
     });
     return () => {
       active = false;
@@ -1155,23 +1180,7 @@ export default function Home() {
       };
     });
 
-    // Đồng bộ độ dài của clip đang mở với thời lượng thật.
-    // Thiếu bước này thì VideoCanvasViewport vẫn kẹp currentTime theo clip.duration cũ
-    // (ví dụ 60s mặc định) nên không tua được quá mốc đó.
-    setJoinedVideos((prev) => {
-      if (prev.length !== 1) return prev;
-      const clip = prev[0];
-      if (Math.abs(clip.duration - realSecs) < 0.1 && Math.abs(clip.endOffset - realSecs) < 0.1) {
-        return prev;
-      }
-      return [
-        {
-          ...clip,
-          duration: realSecs,
-          endOffset: Number((clip.startOffset + realSecs).toFixed(1)),
-        },
-      ];
-    });
+    setJoinedVideos((prev) => syncSingleClipDuration(prev, realSecs));
   }, []);
 
   const handleAddVideo = async (newVideo: NewVideoData) => {
@@ -1205,7 +1214,7 @@ export default function Home() {
           videoId: newVideo.videoId,
           title: lessonTitle,
           fileName: newVideo.name,
-          url: newVideo.url,
+          url: authorizedUrl,
           duration: totalSecs,
           startOffset: 0,
           endOffset: totalSecs,
@@ -1283,7 +1292,7 @@ export default function Home() {
         videoId: newVideo.videoId,
         title: lessonTitle,
         fileName: newVideo.name,
-        url: newVideo.url,
+        url: authorizedUrl,
         duration: totalSecs,
         startOffset: 0,
         endOffset: totalSecs,
@@ -1721,6 +1730,8 @@ export default function Home() {
         duration: calculatedTotal,
         sentences: allSentences,
       });
+
+      setJoinedVideos((prev) => syncSingleClipDuration(prev, calculatedTotal));
 
       if (normalizedSegs.length > 0) {
         setActiveSegmentId(normalizedSegs[0].id);
@@ -2210,15 +2221,22 @@ export default function Home() {
     [handleSelectLibraryCard]
   );
 
-  // Gộp 2 phân đoạn liền kề theo đề xuất của Trợ lý AI
-  const handleMergeSegments = (segIdx1: number, segIdx2: number) => {
-    if (segIdx1 < 0 || segIdx2 >= data.segments.length || segIdx1 >= segIdx2) {
-      return;
+  // Áp dụng thay đổi phân đoạn đã được người dùng xác nhận từ Trợ lý AI
+  const handleApplyChatSegments = (
+    newSegments: Segment[],
+    options?: {
+      action?: "delete" | "merge" | "update";
+      focusSegmentId?: string;
+      summary?: string;
     }
-    const s1 = data.segments[segIdx1];
-    const s2 = data.segments[segIdx2];
-    if (!s1 || !s2) return;
-    handleMergeSelectedClips([s1, s2]);
+  ) => {
+    handleUpdateSegments(newSegments, { action: options?.action });
+    if (options?.focusSegmentId) {
+      setActiveSegmentId(options.focusSegmentId);
+    }
+    if (options?.summary) {
+      showToast("success", `✓ ${options.summary}`);
+    }
   };
 
   if (!isSessionLoaded) {
@@ -2322,12 +2340,20 @@ export default function Home() {
             <AiAssistantChatPanel
               segments={data.segments}
               videoTitle={data.video}
+              lesson={data.lesson}
               activeSegmentId={activeSegmentId}
+              currentTime={currentTime}
+              totalDuration={totalDuration}
+              joinedVideos={joinedVideos}
               sentences={transcript?.sentences || []}
               isAnalyzing={isAnalyzing}
+              rateLimitWaitSeconds={rateLimitWaitSeconds}
+              canUndo={undoStack.length > 0}
               onAnalyzeAI={handleStartAnalyzeAI}
               onReAnalyzeAI={handleReAnalyzeAI}
-              onMergeSegments={handleMergeSegments}
+              onApplySegments={handleApplyChatSegments}
+              onUndo={handleUndo}
+              onSeek={handleSeek}
               onOpenSegmentDetail={handleOpenSegmentDetail}
             />
           </div>
