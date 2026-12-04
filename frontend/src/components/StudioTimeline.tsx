@@ -5,11 +5,13 @@ import { Segment, TranscriptData, JoinedVideoClip } from "@/types";
 import { formatTime, slugify, splitSegment } from "@/lib/utils";
 import { computeScrubTime } from "@/lib/playbackSync";
 import {
-  toggleSelectedSegmentId,
+  MAX_MERGE_SELECTION,
   reconcileSelectedSegmentIds,
   getCheckedSegmentsInOrder,
   canMergeSelectedSegments,
   getTimelineMergeValidation,
+  getSelectableSegmentIds,
+  toggleAdjacentPairSegmentId,
 } from "@/lib/mergeSelection";
 import {
   Play,
@@ -117,12 +119,24 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
     () => getTimelineMergeValidation(segments, validCheckedIds, joinedVideos),
     [segments, validCheckedIds, joinedVideos]
   );
+  const selectableIds = useMemo(
+    () => getSelectableSegmentIds(segments, validCheckedIds, joinedVideos),
+    [segments, validCheckedIds, joinedVideos]
+  );
+  const hasActiveSelectionFilter = validCheckedIds.length > 0;
 
   const handleToggleCheck = useCallback(
     (segmentId: string) => {
-      updateCheckedIds((prev) => toggleSelectedSegmentId(reconcileSelectedSegmentIds(prev, segments), segmentId));
+      updateCheckedIds((prev) =>
+        toggleAdjacentPairSegmentId(
+          segments,
+          reconcileSelectedSegmentIds(prev, segments),
+          segmentId,
+          joinedVideos
+        )
+      );
     },
-    [segments, updateCheckedIds]
+    [segments, joinedVideos, updateCheckedIds]
   );
 
   const handleMergeCheckedClick = useCallback(async () => {
@@ -502,7 +516,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                   ? mergeValidation.ok
                     ? `Gộp ${validCheckedIds.length} phân đoạn đã tích thành 1 đoạn trên track Nội dung`
                     : mergeValidation.reason
-                  : "Tích chọn ít nhất 2 phân đoạn liền kề bên dưới để gộp trên timeline"
+                  : `Tích chọn ${MAX_MERGE_SELECTION} phân đoạn liền kề bên dưới để gộp trên timeline`
               }
             >
               {isMergingSelectedClips ? (
@@ -514,7 +528,7 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                 {isMergingSelectedClips
                   ? "Đang gộp..."
                   : validCheckedIds.length > 0
-                  ? `Gộp (${validCheckedIds.length}${validCheckedIds.length === 1 ? "/2+" : ""})`
+                  ? `Gộp (${validCheckedIds.length}/${MAX_MERGE_SELECTION})`
                   : "Gộp"}
               </span>
             </button>
@@ -784,6 +798,9 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
               );
               const isSelected = activeSegmentId === seg.id;
               const isChecked = validCheckedIds.includes(seg.id);
+              const isSelectable = selectableIds.has(seg.id);
+              const isDimmedBySelection = hasActiveSelectionFilter && !isChecked && !isSelectable;
+              const isAdjacentCandidate = hasActiveSelectionFilter && !isChecked && isSelectable;
               const isAppendedSeg = seg.isAppended || (seg.videoIndex && seg.videoIndex > 1);
 
               return (
@@ -809,10 +826,20 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                     }}
                     title={`#${idx + 1} ${seg.topic} (${formatTime(seg.end - seg.start)}) ${
                       isAppendedSeg ? "[Nối tiếp]" : ""
-                    } - Nhấp để tua tại chỗ • Nhấp đúp để xem chi tiết`}
+                    }${
+                      isDimmedBySelection
+                        ? validCheckedIds.length >= MAX_MERGE_SELECTION
+                          ? " - Đã chọn đủ 2 phân đoạn liền kề"
+                          : " - Không liền kề nên tạm khóa chọn gộp"
+                        : " - Nhấp để tua tại chỗ • Nhấp đúp để xem chi tiết"
+                    }`}
                     className={`w-full h-full rounded-xl border transition-all duration-150 flex flex-col justify-between p-2.5 cursor-pointer shadow-2xs overflow-hidden select-none ${
                       isChecked
                         ? "bg-amber-50 dark:bg-amber-950/50 border-amber-500 dark:border-amber-400 ring-2 ring-amber-400/70 z-10 shadow-xs"
+                        : isDimmedBySelection
+                        ? "bg-slate-900/15 dark:bg-black/75 border-slate-300/60 dark:border-slate-800 opacity-40 grayscale brightness-75 z-0"
+                        : isAdjacentCandidate
+                        ? "bg-emerald-50/90 dark:bg-emerald-950/60 border-emerald-400 dark:border-emerald-500 ring-2 ring-emerald-400/70 z-10 shadow-2xs"
                         : isSelected
                         ? isAppendedSeg
                           ? "bg-[#d1fae5] dark:bg-emerald-950/80 border-emerald-600 dark:border-emerald-500 ring-2 ring-emerald-300 dark:ring-emerald-700/60 z-10 shadow-xs"
@@ -828,18 +855,32 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                         <button
                           type="button"
                           role="checkbox"
+                          disabled={!isSelectable}
                           aria-checked={isChecked}
+                          aria-disabled={!isSelectable}
+                          tabIndex={isSelectable ? 0 : -1}
                           aria-label={`Tích chọn đoạn #${idx + 1}: ${seg.topic}`}
-                          title={isChecked ? "Bỏ tích phân đoạn này" : "Tích chọn đoạn để gộp trên timeline hoặc Export tải về"}
+                          title={
+                            isChecked
+                              ? "Bỏ tích phân đoạn này"
+                              : isDimmedBySelection
+                              ? validCheckedIds.length >= MAX_MERGE_SELECTION
+                                ? "Đã chọn đủ 2 phân đoạn liền kề"
+                                : "Chỉ có thể chọn phân đoạn liền kề để gộp"
+                              : "Tích chọn phân đoạn liền kề để gộp"
+                          }
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (!isSelectable) return;
                             handleToggleCheck(seg.id);
                           }}
-                          className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition cursor-pointer ${
+                          className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition ${
                             isChecked
-                              ? "bg-amber-500 border-amber-600 text-white shadow-2xs"
-                              : "bg-white/95 dark:bg-slate-900/90 border-slate-400 dark:border-slate-500 hover:border-indigo-600 text-transparent"
+                              ? "bg-amber-500 border-amber-600 text-white shadow-2xs cursor-pointer"
+                              : isDimmedBySelection
+                              ? "invisible opacity-0 pointer-events-none cursor-not-allowed bg-slate-200 border-slate-300 text-transparent"
+                              : "bg-white/95 dark:bg-slate-900/90 border-slate-400 dark:border-slate-500 hover:border-indigo-600 text-transparent cursor-pointer"
                           }`}
                         >
                           <Check className="w-3 h-3 stroke-[3]" />

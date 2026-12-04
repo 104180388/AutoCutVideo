@@ -52,6 +52,81 @@ export function canMergeSelectedSegments(selectedIds: string[]): boolean {
   return selectedIds.length >= 2;
 }
 
+export const MAX_MERGE_SELECTION = 2;
+
+/**
+ * Xác định tập các ID phân đoạn được phép tích chọn tại thời điểm hiện tại:
+ * - Chưa chọn đoạn nào: cho phép chọn mọi phân đoạn.
+ * - Đã chọn 1 đoạn: chỉ cho phép chính đoạn đó và tối đa 2 hàng xóm liền kề hợp lệ để gộp.
+ * - Đã chọn đủ 2 đoạn: chỉ giữ lại 2 đoạn đang chọn (cho phép bỏ tích), khóa tất cả đoạn khác.
+ */
+export function getSelectableSegmentIds(
+  segments: Segment[],
+  selectedIds: string[],
+  joinedVideos: JoinedVideoClip[] = []
+): Set<string> {
+  const validSelected = reconcileSelectedSegmentIds(selectedIds, segments);
+  if (validSelected.length === 0) {
+    return new Set(segments.map((s) => s.id));
+  }
+
+  if (validSelected.length >= MAX_MERGE_SELECTION) {
+    return new Set(validSelected.slice(0, MAX_MERGE_SELECTION));
+  }
+
+  const chosenIdx = segments.findIndex((s) => s.id === validSelected[0]);
+  if (chosenIdx === -1) {
+    return new Set(segments.map((s) => s.id));
+  }
+
+  const chosenSeg = segments[chosenIdx];
+  const allowed = new Set<string>([chosenSeg.id]);
+
+  if (chosenIdx > 0) {
+    const prevSeg = segments[chosenIdx - 1];
+    if (getTimelineMergeValidation(segments, [prevSeg.id, chosenSeg.id], joinedVideos).ok) {
+      allowed.add(prevSeg.id);
+    }
+  }
+
+  if (chosenIdx + 1 < segments.length) {
+    const nextSeg = segments[chosenIdx + 1];
+    if (getTimelineMergeValidation(segments, [chosenSeg.id, nextSeg.id], joinedVideos).ok) {
+      allowed.add(nextSeg.id);
+    }
+  }
+
+  return allowed;
+}
+
+/**
+ * Bật/tắt chọn phân đoạn trên timeline với ràng buộc tối đa 2 phân đoạn liền kề hợp lệ.
+ */
+export function toggleAdjacentPairSegmentId(
+  segments: Segment[],
+  selectedIds: string[],
+  targetId: string,
+  joinedVideos: JoinedVideoClip[] = []
+): string[] {
+  const validSelected = reconcileSelectedSegmentIds(selectedIds, segments);
+  if (!targetId) return validSelected;
+
+  if (validSelected.includes(targetId)) {
+    return validSelected.filter((id) => id !== targetId);
+  }
+
+  if (validSelected.length >= MAX_MERGE_SELECTION) {
+    return validSelected;
+  }
+
+  const selectable = getSelectableSegmentIds(segments, validSelected, joinedVideos);
+  if (!selectable.has(targetId)) {
+    return validSelected;
+  }
+
+  return [...validSelected, targetId];
+}
+
 /**
  * Ánh xạ các phân đoạn đã tích chọn trên Timeline (tọa độ toàn cục) sang từng nguồn video
  * và mốc thời gian cục bộ tương ứng khi có 1 hoặc nhiều video nối tiếp (joinedVideos).
