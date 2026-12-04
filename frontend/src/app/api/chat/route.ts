@@ -161,8 +161,8 @@ export async function POST(req: NextRequest) {
       } query="${sanitizeLogText(latestUserQuery, 100)}"`
     );
 
-    const groqKey =
-      customKey || resolveEnvKey(["GROQ_API_KEY", "WHISPER_API_KEY"]);
+    const envKey = resolveEnvKey(["GROQ_API_KEY", "WHISPER_API_KEY"]);
+    const groqKey = envKey || customKey;
 
     if (!groqKey) {
       writeChatLog(
