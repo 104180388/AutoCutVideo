@@ -45,18 +45,6 @@ export type ChatAuthResult =
       code: "MISSING_TOKEN" | "INVALID_TOKEN" | "EXPIRED_TOKEN";
     };
 
-export interface RateLimitCheckResult {
-  allowed: boolean;
-  remaining: number;
-  retryAfterSec: number;
-}
-
-export interface SlidingWindowRateLimiterOptions {
-  maxRequests: number;
-  windowMs: number;
-  maxTrackedKeys?: number;
-}
-
 function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
   try {
     const raw = Buffer.from(segment, "base64url").toString("utf-8");
@@ -149,72 +137,6 @@ export function verifyChatAuthToken(
     email: typeof payload.email === "string" ? payload.email : undefined,
     role: typeof payload.role === "string" ? payload.role : undefined,
   };
-}
-
-/**
- * Trích xuất IP khách hàng từ reverse-proxy headers để ghi log/dự phòng rate limit.
- */
-export function resolveClientIp(headers: Headers): string {
-  const forwarded = headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
-  }
-  const realIp = headers.get("x-real-ip")?.trim();
-  return realIp || "unknown";
-}
-
-/**
- * Bộ giới hạn tần suất theo cửa sổ trượt (in-memory) tránh lạm dụng quota API và spam log.
- */
-export class SlidingWindowRateLimiter {
-  private readonly maxRequests: number;
-  private readonly windowMs: number;
-  private readonly maxTrackedKeys: number;
-  private readonly buckets = new Map<string, number[]>();
-
-  constructor(options: SlidingWindowRateLimiterOptions) {
-    this.maxRequests = Math.max(1, options.maxRequests);
-    this.windowMs = Math.max(1_000, options.windowMs);
-    this.maxTrackedKeys = Math.max(50, options.maxTrackedKeys ?? 500);
-  }
-
-  check(key: string, nowMs: number = Date.now()): RateLimitCheckResult {
-    const cutoff = nowMs - this.windowMs;
-    const existing = this.buckets.get(key) || [];
-    const active = existing.filter((ts) => ts > cutoff);
-
-    if (active.length >= this.maxRequests) {
-      this.buckets.set(key, active);
-      const oldest = active[0];
-      const retryAfterSec = Math.max(1, Math.ceil((oldest + this.windowMs - nowMs) / 1000));
-      return { allowed: false, remaining: 0, retryAfterSec };
-    }
-
-    active.push(nowMs);
-    this.buckets.set(key, active);
-
-    if (this.buckets.size > this.maxTrackedKeys) {
-      this.prune(cutoff);
-    }
-
-    return {
-      allowed: true,
-      remaining: Math.max(0, this.maxRequests - active.length),
-      retryAfterSec: 0,
-    };
-  }
-
-  private prune(cutoff: number): void {
-    this.buckets.forEach((timestamps, key) => {
-      const active = timestamps.filter((ts) => ts > cutoff);
-      if (active.length === 0) {
-        this.buckets.delete(key);
-      } else {
-        this.buckets.set(key, active);
-      }
-    });
-  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

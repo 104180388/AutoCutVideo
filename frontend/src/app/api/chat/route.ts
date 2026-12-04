@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveEnvKey } from "@/lib/groqEnv";
+import { checkRateLimit, clientIpFor } from "@/lib/rateLimit";
 import {
   TIMELINE_ACTIONS_TOOL,
   buildChatSystemPrompt,
@@ -15,9 +16,7 @@ import {
   type GroqUsageMetrics,
 } from "@/lib/chatLogger";
 import {
-  SlidingWindowRateLimiter,
   isValidJwtSecret,
-  resolveClientIp,
   sanitizeChatRequestBody,
   verifyChatAuthToken,
   type SanitizedChatMessage,
@@ -25,10 +24,19 @@ import {
 
 export const dynamic = "force-dynamic";
 
-const chatRateLimiter = new SlidingWindowRateLimiter({
-  maxRequests: 15,
-  windowMs: 60_000,
-});
+/** F06 FR-3 — body lỗi 429 thống nhất với backend Spring. */
+function rateLimitedResponse(retryAfterSeconds: number, headers: Record<string, string>) {
+  return NextResponse.json(
+    {
+      error: {
+        code: "RATE_LIMITED",
+        message: `Bạn đã gửi quá nhiều tin nhắn. Thử lại sau ${retryAfterSeconds} giây.`,
+        details: { group: "chat", retryAfterSeconds },
+      },
+    },
+    { status: 429, headers: { ...headers, "Retry-After": String(retryAfterSeconds) } }
+  );
+}
 
 function formatTokensSummary(metrics: GroqUsageMetrics): string {
   const parts = [
@@ -82,53 +90,42 @@ async function callGroqChat(
 export async function POST(req: NextRequest) {
   const reqId = Math.random().toString(16).slice(2, 8);
   const reqStartMs = Date.now();
-  const clientIp = resolveClientIp(req.headers);
 
   try {
-    const jwtSecret = resolveEnvKey(["JWT_SECRET"]);
-    if (!isValidJwtSecret(jwtSecret)) {
-      writeChatLog(
-        "ERROR",
-        `CHAT-AUTH_CONFIG_ERROR #${reqId}`,
-        "Thieu JWT_SECRET hoac do dai nho hon 32 byte trong moi truong / .env"
-      );
-      return NextResponse.json(
-        { error: "Hệ thống xác thực chưa được cấu hình đầy đủ." },
-        { status: 503 }
-      );
-    }
-
-    const auth = verifyChatAuthToken(req.headers.get("authorization"), jwtSecret);
-    if (!auth.ok) {
-      writeChatLog(
-        "WARN",
-        `CHAT-UNAUTHORIZED #${reqId}`,
-        `code=${auth.code} ip=${sanitizeLogText(clientIp, 64)}`
-      );
-      return NextResponse.json(
-        { error: "Vui lòng đăng nhập để sử dụng Trợ lý AI." },
-        { status: 401 }
-      );
-    }
-
-    const rate = chatRateLimiter.check(`user:${auth.userId}`);
-    if (!rate.allowed) {
+    // F06 — route này dùng khoá Groq của máy chủ nên phải chặn trước khi đọc body:
+    // đọc body trước là đã cho kẻ gọi tự do đốt băng thông và CPU.
+    const clientIp = clientIpFor(req);
+    const limit = checkRateLimit({ group: "chat", ip: clientIp });
+    if (!limit.allowed) {
       writeChatLog(
         "WARN",
         `CHAT-RATE_LIMIT_LOCAL #${reqId}`,
-        `user=${auth.userId} retry_after=${rate.retryAfterSec}s`
+        `ip=${sanitizeLogText(clientIp, 64)} retry_after=${limit.retryAfterSeconds}s`
       );
-      return NextResponse.json(
-        {
-          error: `Bạn đang gửi yêu cầu quá nhanh. Vui lòng đợi ${rate.retryAfterSec} giây rồi thử lại nhé!`,
-          reply: `Bạn đang gửi yêu cầu quá nhanh. Vui lòng đợi ${rate.retryAfterSec} giây rồi thử lại nhé!`,
-          provider: "Trợ lý AI",
-        },
-        {
-          status: 429,
-          headers: { "Retry-After": String(rate.retryAfterSec) },
+      return rateLimitedResponse(limit.retryAfterSeconds, limit.headers);
+    }
+
+    // F06 mở cho khách chưa đăng nhập; nếu có gửi Authorization header thì xác thực JWT
+    // để chặn token giả mạo và cho phép apiFetch tự làm mới token khi hết hạn.
+    let actorLabel = `guest:${sanitizeLogText(clientIp, 48)}`;
+    const authHeader = req.headers.get("authorization");
+    if (authHeader && authHeader.trim().length > 0) {
+      const jwtSecret = resolveEnvKey(["JWT_SECRET"]);
+      if (isValidJwtSecret(jwtSecret)) {
+        const auth = verifyChatAuthToken(authHeader, jwtSecret);
+        if (!auth.ok) {
+          writeChatLog(
+            "WARN",
+            `CHAT-UNAUTHORIZED #${reqId}`,
+            `code=${auth.code} ip=${sanitizeLogText(clientIp, 64)}`
+          );
+          return NextResponse.json(
+            { error: "Vui lòng đăng nhập lại để tiếp tục sử dụng Trợ lý AI." },
+            { status: 401 }
+          );
         }
-      );
+        actorLabel = `user:${auth.userId}`;
+      }
     }
 
     let rawBody: unknown;
@@ -157,7 +154,7 @@ export async function POST(req: NextRequest) {
     writeChatLog(
       "INFO",
       `CHAT-REQ #${reqId}`,
-      `user=${auth.userId} video="${sanitizeLogText(videoContext?.videoTitle || "unknown", 60)}" segments=${
+      `actor=${actorLabel} video="${sanitizeLogText(videoContext?.videoTitle || "unknown", 60)}" segments=${
         videoContext?.segments?.length || 0
       } transcript=${videoContext?.transcript?.length || 0} history=${
         recentMessages.length

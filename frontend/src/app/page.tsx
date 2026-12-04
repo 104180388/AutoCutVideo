@@ -28,6 +28,7 @@ import {
   reconcileSelectedSegmentIds,
 } from "@/lib/mergeSelection";
 import { clearAllTimerRefs } from "@/lib/timerManager";
+import { RATE_LIMITED_EVENT, type RateLimitError } from "@/lib/rateLimitFeedback";
 import { syncSingleClipDuration } from "@/lib/playbackSync";
 
 import { StudioSidebar } from "@/components/StudioSidebar";
@@ -305,6 +306,10 @@ export default function Home() {
     message: string;
   } | null>(null);
 
+  // F06 — số giây còn phải chờ sau khi bị 429. Nút "Phân tích AI" bị khoá tới khi
+  // hết số này, thay vì để người dùng bấm và nhận thêm một lần 429 nữa.
+  const [rateLimitWaitSeconds, setRateLimitWaitSeconds] = useState<number>(0);
+
   // Theme background color state (Hỗ trợ hơn 16 màu sáng & tối)
   const [themeBgColor, setThemeBgColor] = useState<string>(DEFAULT_BG_COLOR);
 
@@ -327,12 +332,35 @@ export default function Home() {
     setTimeout(() => setNotification(null), 5000);
   }, []);
 
+  // F06 — lắng nghe 429 từ apiFetch. Đặt ở một chỗ duy nhất nên mọi endpoint (analyze,
+  // upload, render, save…) đều có thông báo, không phải sửa từng hàm gọi.
+  useEffect(() => {
+    const onRateLimited = (event: Event) => {
+      const detail = (event as CustomEvent<RateLimitError>).detail;
+      if (!detail) return;
+      setRateLimitWaitSeconds(detail.retryAfterSeconds);
+      showToast("error", `⏳ ${detail.message}`);
+    };
+    window.addEventListener(RATE_LIMITED_EVENT, onRateLimited);
+    return () => window.removeEventListener(RATE_LIMITED_EVENT, onRateLimited);
+  }, [showToast]);
+
+  // Đếm ngược tới khi gọi lại được. Chạy 1 giây/lần, tự dừng khi về 0.
+  useEffect(() => {
+    if (rateLimitWaitSeconds <= 0) return;
+    const id = setInterval(() => {
+      setRateLimitWaitSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [rateLimitWaitSeconds]);
+
   const handleThemeColorChange = useCallback((color: string) => {
     setThemeBgColor(color);
     showToast("success", `✓ Đã cập nhật màu nền giao diện mới: ${color.toUpperCase()}`);
   }, [showToast]);
 
-  // Check login authentication and restore in-memory JWT via HttpOnly refresh cookie
+  // Khôi phục phiên đăng nhập nếu có. Hệ thống KHÔNG bắt đăng nhập:
+  // khách vẫn dùng Studio, nhưng bị giới hạn chặt hơn (xem backend F06).
   useEffect(() => {
     let active = true;
     const cachedUser = getCurrentUser();
@@ -341,11 +369,7 @@ export default function Home() {
     }
     ensureAuthenticated().then((user) => {
       if (!active) return;
-      if (!user) {
-        router.push("/login");
-      } else {
-        setCurrentUser(user);
-      }
+      setCurrentUser(user ?? null);
     });
     return () => {
       active = false;
@@ -2304,6 +2328,7 @@ export default function Home() {
               joinedVideos={joinedVideos}
               sentences={transcript?.sentences || []}
               isAnalyzing={isAnalyzing}
+              rateLimitWaitSeconds={rateLimitWaitSeconds}
               canUndo={undoStack.length > 0}
               onAnalyzeAI={handleStartAnalyzeAI}
               onReAnalyzeAI={handleReAnalyzeAI}

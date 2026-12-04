@@ -1611,7 +1611,8 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     assert.match(routeSrc, /verifyChatAuthToken/);
     assert.match(routeSrc, /isValidJwtSecret/);
     assert.match(routeSrc, /sanitizeChatRequestBody/);
-    assert.match(routeSrc, /SlidingWindowRateLimiter/);
+    // Updated spec after merging F06 from develop: reuse official F06 checkRateLimit instead of a duplicate limiter
+    assert.match(routeSrc, /checkRateLimit/);
     assert.match(routeSrc, /TIMELINE_ACTIONS_TOOL/);
     assert.match(routeSrc, /tool_choice:\s*"auto"/);
     assert.match(routeSrc, /shouldRequireConfirmation/);
@@ -1622,10 +1623,10 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     assert.doesNotMatch(panelSrc, /Xác nhận gộp #2 & #3/);
     assert.doesNotMatch(panelSrc, /AI_MODELS|selectedModel|isModelDropdownOpen|Chọn mô hình AI/);
     assert.match(panelSrc, /apiFetch\("\/api\/chat"/);
-    // Guard against 429 post-await race condition when switching videos
+    // Guard against 429 post-await race condition when switching videos (wired through F06 readRateLimitError)
     assert.match(
       panelSrc,
-      /resp\.status === 429[\s\S]*?await resp\.json\(\)[\s\S]*?requestEpoch !== sessionEpochRef\.current/
+      /readRateLimitError\(resp\)[\s\S]*?requestEpoch !== sessionEpochRef\.current/
     );
     assert.match(panelSrc, /applyChatActions/);
     assert.match(panelSrc, /classifyConfirmationIntent/);

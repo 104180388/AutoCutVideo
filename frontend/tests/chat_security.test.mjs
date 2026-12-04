@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { describe, it } from "node:test";
 import {
-  SlidingWindowRateLimiter,
   isValidJwtSecret,
-  resolveClientIp,
   sanitizeChatRequestBody,
   verifyChatAuthToken,
 } from "../src/lib/chatSecurity.ts";
@@ -88,38 +86,7 @@ describe("verifyChatAuthToken", () => {
   });
 });
 
-describe("SlidingWindowRateLimiter & resolveClientIp", () => {
-  it("enforces per-user sliding window quota, isolates users, and recovers after window elapses", () => {
-    const limiter = new SlidingWindowRateLimiter({ maxRequests: 3, windowMs: 10_000 });
-    const t0 = 1_000_000;
-
-    assert.equal(limiter.check("user:1", t0).allowed, true);
-    assert.equal(limiter.check("user:1", t0 + 1000).allowed, true);
-    const third = limiter.check("user:1", t0 + 2000);
-    assert.equal(third.allowed, true);
-    assert.equal(third.remaining, 0);
-
-    // 4th request within 10s window MUST be blocked with positive retryAfterSec
-    const blocked = limiter.check("user:1", t0 + 3000);
-    assert.equal(blocked.allowed, false);
-    assert.ok(blocked.retryAfterSec >= 7 && blocked.retryAfterSec <= 8);
-
-    // Different user is completely unaffected
-    assert.equal(limiter.check("user:2", t0 + 3000).allowed, true);
-
-    // After t0 + 10_001ms, the oldest request expired -> allowed again
-    assert.equal(limiter.check("user:1", t0 + 10_001).allowed, true);
-  });
-
-  it("extracts client IP safely from x-forwarded-for or x-real-ip headers", () => {
-    assert.equal(
-      resolveClientIp(new Headers({ "x-forwarded-for": "203.0.113.5, 10.0.0.1" })),
-      "203.0.113.5"
-    );
-    assert.equal(resolveClientIp(new Headers({ "x-real-ip": "198.51.100.9" })), "198.51.100.9");
-    assert.equal(resolveClientIp(new Headers()), "unknown");
-  });
-});
+// Rate limiting & IP resolution are covered by F06's official frontend/tests/rate_limit.test.mjs.
 
 describe("isValidJwtSecret & sanitizeChatRequestBody", () => {
   it("validates minimum 32-byte UTF-8 length for JWT_SECRET", () => {
