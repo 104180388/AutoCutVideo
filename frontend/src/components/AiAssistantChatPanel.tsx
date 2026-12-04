@@ -6,7 +6,6 @@ import { fetchAvailableAiProviders, sendAiChatBackend } from "@/lib/admin";
 import {
   Send,
   Sparkles,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Loader2,
@@ -63,15 +62,6 @@ export interface ChatMessage {
   rejectedReasons?: string[];
 }
 
-export type AiProvider = "groq" | "gemini" | "chatgpt" | "claude";
-
-const AI_MODELS: { id: AiProvider; name: string; badge: string; iconBg: string }[] = [
-  { id: "groq", name: "Groq Llama", badge: "Siêu tốc", iconBg: "bg-orange-500" },
-  { id: "gemini", name: "Gemini", badge: "Google", iconBg: "bg-blue-500" },
-  { id: "chatgpt", name: "ChatGPT", badge: "OpenAI", iconBg: "bg-emerald-600" },
-  { id: "claude", name: "Claude AI", badge: "Anthropic", iconBg: "bg-purple-600" },
-];
-
 interface AiAssistantChatPanelProps {
   segments: Segment[];
   videoTitle: string;
@@ -124,20 +114,16 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
   onUndo,
   onSeek,
 }) => {
-  const [selectedModel, setSelectedModel] = useState<AiProvider>("groq");
-  const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
-  const [providerAvailability, setProviderAvailability] = useState<Record<string, boolean>>({});
-  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [fallbackProvider, setFallbackProvider] = useState<string>("groq");
 
   useEffect(() => {
     let active = true;
     fetchAvailableAiProviders().then((items) => {
       if (!active || items.length === 0) return;
-      const map: Record<string, boolean> = {};
-      for (const item of items) {
-        map[item.chatModelId] = Boolean(item.available);
+      const available = items.find((item) => Boolean(item.available));
+      if (available?.chatModelId) {
+        setFallbackProvider(available.chatModelId);
       }
-      setProviderAvailability(map);
     });
     return () => {
       active = false;
@@ -292,18 +278,6 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
   useEffect(() => {
     scrollToBottom();
   }, [messages, isLoading]);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setIsModelDropdownOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const currentModelObj = AI_MODELS.find((m) => m.id === selectedModel) || AI_MODELS[0];
 
   const lastAppliedMsgId = [...messages]
     .reverse()
@@ -533,6 +507,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
       let data: {
         reply?: string;
         provider?: string;
+        missingKey?: boolean;
         actions?: ChatTimelineAction[];
         seekActions?: SeekAction[];
         rejectedReasons?: string[];
@@ -545,7 +520,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             role: (m.sender === "user" ? "user" : "assistant") as "user" | "assistant",
             content: m.text,
           })),
-          model: selectedModel,
+          model: fallbackProvider,
           videoContext: {
             videoTitle,
             segments: segments.map((s) => ({
@@ -563,95 +538,100 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
           },
         });
 
-      if (selectedModel !== "groq") {
-        const res = await callBackendFallback();
-        if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
-          return;
-        }
-        if (!res.ok || res.missingKey || !res.reply) {
-          throw new Error(res.error || "Không thể kết nối máy chủ AI");
-        }
-        data = {
-          reply: res.reply,
-          provider: res.provider || currentModelObj.name,
-          actions: [],
-          seekActions: [],
-          rejectedReasons: [],
-        };
-      } else {
-        const resp = await apiFetch("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            messages: currentHistory.map((m) => {
-              let content = m.text;
-              if (m.sender === "bot" && m.proposalStatus === "applied" && m.proposalNote) {
-                content += `\n[Trạng thái hệ thống: Đã áp dụng lên timeline — ${m.proposalNote}]`;
-              } else if (m.sender === "bot" && m.proposalStatus === "cancelled") {
-                content += "\n[Trạng thái hệ thống: Người dùng đã hủy đề xuất này]";
-              }
-              return {
-                role: m.sender === "user" ? "user" : "assistant",
-                content,
-              };
-            }),
-            videoContext: {
-              videoTitle,
-              lesson,
-              totalDuration,
-              currentTime,
-              activeSegmentId,
-              segments: segments.map((s) => ({
-                id: s.id,
-                topic: s.topic,
-                start: s.start,
-                end: s.end,
-                videoIndex: s.videoIndex,
-              })),
-              transcript: sentences.map((s) => ({
-                id: s.id,
-                text: s.text,
-                start: s.start,
-                end: s.end,
-              })),
-              joinedVideos:
-                joinedVideos.length > 1
-                  ? joinedVideos.map((v) => ({
-                      startOffset: v.startOffset,
-                      endOffset: v.endOffset,
-                    }))
-                  : undefined,
-            },
+      const resp = await apiFetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          messages: currentHistory.map((m) => {
+            let content = m.text;
+            if (m.sender === "bot" && m.proposalStatus === "applied" && m.proposalNote) {
+              content += `\n[Trạng thái hệ thống: Đã áp dụng lên timeline — ${m.proposalNote}]`;
+            } else if (m.sender === "bot" && m.proposalStatus === "cancelled") {
+              content += "\n[Trạng thái hệ thống: Người dùng đã hủy đề xuất này]";
+            }
+            return {
+              role: m.sender === "user" ? "user" : "assistant",
+              content,
+            };
           }),
-        });
+          videoContext: {
+            videoTitle,
+            lesson,
+            totalDuration,
+            currentTime,
+            activeSegmentId,
+            segments: segments.map((s) => ({
+              id: s.id,
+              topic: s.topic,
+              start: s.start,
+              end: s.end,
+              videoIndex: s.videoIndex,
+            })),
+            transcript: sentences.map((s) => ({
+              id: s.id,
+              text: s.text,
+              start: s.start,
+              end: s.end,
+            })),
+            joinedVideos:
+              joinedVideos.length > 1
+                ? joinedVideos.map((v) => ({
+                    startOffset: v.startOffset,
+                    endOffset: v.endOffset,
+                  }))
+                : undefined,
+          },
+        }),
+      });
 
+      if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      if (resp.status === 401) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `bot_${Date.now()}`,
+            sender: "bot",
+            text: "⚠️ Phiên đăng nhập đã hết hạn. Bạn vui lòng đăng nhập lại để tiếp tục dùng Trợ lý AI nhé!",
+            provider: "Hệ thống",
+          },
+        ]);
+        return;
+      }
+
+      if (!resp.ok) {
+        // F06 — 429 phải nói rõ là bị giới hạn và còn bao lâu, không phải "mất mạng".
+        const limited = await readRateLimitError(resp);
         if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
           return;
         }
-
-        if (resp.status === 401) {
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `bot_${Date.now()}`,
-              sender: "bot",
-              text: "⚠️ Phiên đăng nhập đã hết hạn. Bạn vui lòng đăng nhập lại để tiếp tục dùng Trợ lý AI nhé!",
-              provider: "Hệ thống",
-            },
-          ]);
+        if (limited) {
+          throw new RateLimitedInChat(limited.message);
+        }
+        const fallbackRes = await callBackendFallback();
+        if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
           return;
         }
-
-        if (!resp.ok) {
-          // F06 — 429 phải nói rõ là bị giới hạn và còn bao lâu, không phải "mất mạng".
-          const limited = await readRateLimitError(resp);
-          if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
-            return;
-          }
-          if (limited) {
-            throw new RateLimitedInChat(limited.message);
-          }
+        if (fallbackRes.ok && !fallbackRes.missingKey && fallbackRes.reply) {
+          data = {
+            reply: fallbackRes.reply,
+            provider: fallbackRes.provider || ASSISTANT_LABEL,
+            actions: [],
+            seekActions: [],
+            rejectedReasons: [],
+          };
+        } else {
+          throw new Error(`Mã lỗi HTTP: ${resp.status}`);
+        }
+      } else {
+        data = await resp.json();
+        if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
+          return;
+        }
+        if (data.missingKey) {
           const fallbackRes = await callBackendFallback();
           if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
             return;
@@ -659,18 +639,11 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
           if (fallbackRes.ok && !fallbackRes.missingKey && fallbackRes.reply) {
             data = {
               reply: fallbackRes.reply,
-              provider: fallbackRes.provider || currentModelObj.name,
+              provider: fallbackRes.provider || ASSISTANT_LABEL,
               actions: [],
               seekActions: [],
               rejectedReasons: [],
             };
-          } else {
-            throw new Error(`Mã lỗi HTTP: ${resp.status}`);
-          }
-        } else {
-          data = await resp.json();
-          if (requestEpoch !== sessionEpochRef.current || controller.signal.aborted) {
-            return;
           }
         }
       }
@@ -811,58 +784,6 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Góc trên: Model Selector Dropdown cho người dùng chọn AI */}
-          <div className="relative" ref={dropdownRef}>
-            <button
-              onClick={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 border border-slate-200/80 dark:border-white/10 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 transition cursor-pointer shadow-2xs"
-              title="Chọn mô hình AI (ChatGPT, Gemini, Claude, Groq)"
-            >
-              <span className={`w-2.5 h-2.5 rounded-full ${currentModelObj.iconBg}`} />
-              <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">{currentModelObj.name}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 ml-0.5" />
-            </button>
-
-            {isModelDropdownOpen && (
-              <div className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-2xl shadow-xl p-1.5 z-50 animate-in fade-in zoom-in-95 duration-100 text-slate-800 dark:text-slate-100">
-                <div className="px-2.5 py-1 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  Chọn mô hình AI
-                </div>
-                {AI_MODELS.map((item) => {
-                  const unavailable = providerAvailability[item.id] === false;
-                  return (
-                    <button
-                      key={item.id}
-                      onClick={() => {
-                        setSelectedModel(item.id);
-                        setIsModelDropdownOpen(false);
-                      }}
-                      className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs sm:text-sm font-medium transition cursor-pointer ${
-                        selectedModel === item.id
-                          ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold"
-                          : "text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
-                      } ${unavailable ? "opacity-65" : ""}`}
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <span className={`w-2.5 h-2.5 rounded-full ${item.iconBg}`} />
-                        <span className="text-xs sm:text-sm">{item.name}</span>
-                      </div>
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-md font-semibold ${
-                          unavailable
-                            ? "bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300"
-                            : "bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-slate-300"
-                        }`}
-                      >
-                        {unavailable ? "Chưa có key" : item.badge}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
           {/* Nút thu nhỏ / đóng tạm thời để video mở rộng tối đa */}
           <button
             onClick={handleToggleCollapse}

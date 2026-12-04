@@ -271,7 +271,7 @@ public class AiKeyService {
             Map<String, String> headers = new LinkedHashMap<>();
             String targetUrl = spec.testEndpoint();
             switch (provider) {
-                case "gemini" -> targetUrl = spec.testEndpoint() + "?key=" + keyToTest;
+                case "gemini" -> headers.put("x-goog-api-key", keyToTest);
                 case "anthropic" -> {
                     headers.put("x-api-key", keyToTest);
                     headers.put("anthropic-version", "2023-06-01");

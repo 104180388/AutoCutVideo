@@ -180,11 +180,14 @@ public class AiChatService {
                         "generationConfig", Map.of("temperature", 0.7, "maxOutputTokens", 800)
                 );
                 String url = "https://generativelanguage.googleapis.com/v1beta/models/" + model
-                        + ":generateContent?key=" + apiKey;
+                        + ":generateContent";
                 AiHttpClient.ResponseData res = httpClient.execute(
                         "POST",
                         url,
-                        Map.of("Content-Type", "application/json"),
+                        Map.of(
+                                "Content-Type", "application/json",
+                                "x-goog-api-key", apiKey
+                        ),
                         objectMapper.writeValueAsString(payload)
                 );
                 if (res.statusCode() >= 200 && res.statusCode() < 300) {

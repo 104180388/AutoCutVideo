@@ -131,4 +131,46 @@ class AiKeyServiceTest {
         Assertions.assertEquals("NONE", claude.source());
         Assertions.assertEquals("", claude.keyHint());
     }
+
+    @Test
+    void geminiTestAndChat_sendKeyViaHeaderNeverQueryParam() {
+        record CapturedRequest(String method, String url, Map<String, String> headers) {}
+        List<CapturedRequest> captured = new java.util.ArrayList<>();
+        AiHttpClient spyHttp = (method, url, headers, body) -> {
+            String respBody = "GET".equals(method)
+                    ? "{\"models\":[]}"
+                    : "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Xin chào\"}]}}]}";
+            captured.add(new CapturedRequest(
+                    method,
+                    url,
+                    headers != null ? new java.util.LinkedHashMap<>(headers) : Map.of()
+            ));
+            return new AiHttpClient.ResponseData(200, respBody);
+        };
+
+        MockEnvironment env = new MockEnvironment();
+        env.setActiveProfiles("test");
+        SecretStore store = new SecretStore(secretRepository, configService, env, new ObjectMapper());
+        AiKeyService service = new AiKeyService(store, configService, spyHttp);
+
+        String secret = "AIzaHeaderSecret999888";
+        AiKeyService.KeyTestResult testRes = service.testKey("gemini", secret);
+        Assertions.assertTrue(testRes.ok());
+
+        service.saveKey("gemini", secret, "gemini-2.5-flash", 1L);
+        AiChatService chatService = new AiChatService(service, spyHttp);
+        AiChatService.ChatResult chatRes = chatService.chat(
+                "gemini",
+                List.of(Map.of("role", "user", "content", "Tóm tắt")),
+                Map.of("videoTitle", "demo.mp4")
+        );
+        Assertions.assertEquals("Xin chào", chatRes.reply());
+        Assertions.assertEquals(2, captured.size());
+
+        for (CapturedRequest req : captured) {
+            Assertions.assertFalse(req.url().contains("key="), "Gemini API key không được nằm trong URL query param: " + req.url());
+            Assertions.assertFalse(req.url().contains(secret), "Gemini secret không được lộ trong URL: " + req.url());
+            Assertions.assertEquals(secret, req.headers().get("x-goog-api-key"));
+        }
+    }
 }
