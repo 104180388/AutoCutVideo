@@ -13,6 +13,13 @@ public interface VideoRepository extends JpaRepository<VideoEntity, Long> {
     Optional<VideoEntity> findBySha256Hash(String sha256Hash);
 
     /**
+     * Mọi video mang cùng một hash. F02 FR-9 cho phép hai người upload cùng tệp
+     * thì mỗi người có bản video riêng, nên hash không còn duy nhất toàn cục —
+     * tra theo hash phải trả về tập, rồi lọc theo quyền của người gọi.
+     */
+    List<VideoEntity> findAllBySha256Hash(String sha256Hash);
+
+    /**
      * Video mồ côi — chưa có chủ. F02 FR-8 dùng để gán cho Admin ở bước khởi động.
      *
      * <p>Vì sao không làm trong migration: Flyway chạy TRƯỚC

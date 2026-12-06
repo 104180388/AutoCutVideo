@@ -179,6 +179,15 @@ public class BatchVideoCutService {
      * Tiếp nhận yêu cầu cắt video từ Client, sinh jobId và nạp vào hàng đợi nền.
      */
     public CutJobResponse submitCutJob(CutRequestDTO req) {
+        return submitCutJob(req, null);
+    }
+
+    /**
+     * F02 FR-7: {@code ownerKey} là khoá thư mục lấy từ JWT. Khi có giá trị này
+     * thì nó thắng {@code req.user()} — trước đây body quyết định thư mục nên gửi
+     * user của người khác là ghi clip vào dự án của họ.
+     */
+    public CutJobResponse submitCutJob(CutRequestDTO req, String ownerKey) {
         if (req == null) {
             throw new IllegalArgumentException("Yêu cầu cắt video không được để trống");
         }
@@ -189,7 +198,12 @@ public class BatchVideoCutService {
             throw new IllegalArgumentException("Danh sách phân đoạn cắt không được để trống");
         }
 
-        String user = (req.user() != null && !req.user().isBlank()) ? req.user() : "default_user";
+        String user = (ownerKey != null && !ownerKey.isBlank())
+                ? ownerKey
+                : ((req.user() != null && !req.user().isBlank()) ? req.user() : "default_user");
+        // F02 FR-7: ghi đè user trong DTO để mọi đường đi sau (clipOutputPath,
+        // cutAllClips) đều dùng khoá từ JWT thay vì giá trị client gửi.
+        req = new CutRequestDTO(user, req.lesson(), req.videoName(), req.totalDuration(), req.segments());
         String lesson = (req.lesson() != null && !req.lesson().isBlank()) ? req.lesson() : "lesson_01";
         String jobId = "job_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 6);
 

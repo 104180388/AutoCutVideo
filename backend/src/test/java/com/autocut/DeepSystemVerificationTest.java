@@ -49,6 +49,9 @@ public class DeepSystemVerificationTest {
     @Autowired
     private UserRepository userRepository;
 
+    @Autowired
+    private com.autocut.auth.AccessService accessService;
+
     @Test
     @DisplayName("1. Kiểm tra cấu hình config.yaml và .env nạp đầy đủ")
     void testConfigIntegrity() throws Exception {
@@ -109,7 +112,7 @@ public class DeepSystemVerificationTest {
     @DisplayName("4. Kiểm tra Cache HIT / MISS chặt chẽ")
     void testCacheLookup() throws Exception {
         // Cache MISS với hash lạ
-        ResponseEntity<?> missResp = videoController.checkCache("non_existent_hash_1234567890");
+        ResponseEntity<?> missResp = videoController.checkCache(new com.autocut.auth.AuthPrincipal(7101L, "u@t.local", "INSTRUCTOR", false, "j1"), "non_existent_hash_1234567890");
         Assertions.assertEquals(200, missResp.getStatusCode().value());
         Map<?, ?> missBody = (Map<?, ?>) missResp.getBody();
         Assertions.assertNotNull(missBody);
@@ -121,7 +124,31 @@ public class DeepSystemVerificationTest {
         TranscriptDTO dummyDto = new TranscriptDTO("test.mp4", 100.0, java.util.List.of());
         cacheService.saveTranscriptCache(dummyHash, dummyDto);
 
-        ResponseEntity<?> hitResp = videoController.checkCache(dummyHash);
+        // F02 AC-9: /cache/{hash} chỉ trả HIT cho video người gọi xem được, nên
+        // phải có một video thật mang hash này thuộc người gọi.
+        UserEntity owner = new UserEntity();
+        owner.setEmail("cache_probe_" + UUID.randomUUID() + "@test.local");
+        owner.setPasswordHash("x");
+        owner.setRole("INSTRUCTOR");
+        owner = userRepository.save(owner);
+
+        VideoEntity probe = new VideoEntity();
+        probe.setOwnerId(owner.getId());
+        probe.setFileName("cache_probe.mp4");
+        probe.setR2Key("probe/" + dummyHash + ".mp4");
+        probe.setSha256Hash(dummyHash);
+        probe.setStatus("DONE");
+        probe.setFileSize(0L);
+        probe = videoRepository.save(probe);
+        long probeOwnerId = owner.getId();
+
+        // F02 FR-3: quyền xem đến từ bảng video_access, không phải cột owner_id.
+        // Video vừa tạo phải được cấp OWNER thì visibleOnly mới thấy.
+        accessService.grantOwner(probe.getId(), probeOwnerId);
+
+        ResponseEntity<?> hitResp = videoController.checkCache(
+                new com.autocut.auth.AuthPrincipal(probeOwnerId, owner.getEmail(), "INSTRUCTOR", false, "j1"),
+                dummyHash);
         Assertions.assertEquals(200, hitResp.getStatusCode().value());
         Map<?, ?> hitBody = (Map<?, ?>) hitResp.getBody();
         Assertions.assertNotNull(hitBody);
