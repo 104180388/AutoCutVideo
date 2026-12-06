@@ -110,6 +110,7 @@ public class DeepSystemVerificationTest {
 
     @Test
     @DisplayName("4. Kiểm tra Cache HIT / MISS chặt chẽ")
+    @org.springframework.transaction.annotation.Transactional
     void testCacheLookup() throws Exception {
         // Cache MISS với hash lạ
         ResponseEntity<?> missResp = videoController.checkCache(new com.autocut.auth.AuthPrincipal(7101L, "u@t.local", "INSTRUCTOR", false, "j1"), "non_existent_hash_1234567890");
@@ -159,6 +160,8 @@ public class DeepSystemVerificationTest {
         // Dọn dẹp cache test
         Path cacheFile = Paths.get("cache", dummyHash + "_transcript.json");
         Files.deleteIfExists(cacheFile);
+        // Bản ghi DB do test tạo ra được rollback nhờ @Transactional ở trên —
+        // không để lại video/user mồ côi làm hỏng test chạy sau.
     }
 
     @Test
