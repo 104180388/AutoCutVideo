@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Segment } from "@/types";
 import { formatTime } from "@/lib/utils";
+import { formatDisplayPercent } from "@/lib/analysisProgress";
 import {
   RenderedClipItem,
   resolveProtectedDownloadClipUrl,
@@ -338,35 +339,43 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
                     : currentActionText || "Đang xử lý..."}
                 </span>
               </div>
-              <span className="font-mono font-bold text-sm text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-lg border border-indigo-100/80">
-                {Math.round(progressPercent)}%
+              <span className="font-mono tabular-nums font-bold text-sm text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-lg border border-indigo-100/80">
+                {formatDisplayPercent(progressPercent, isCompleted || progressPercent >= 100)}%
               </span>
             </div>
 
-            {/* Progress Track */}
+            {/* Progress Track (GPU translateX avoids layout reflow and preserves rounded cap + shimmer) */}
             <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden p-0.5 border border-slate-200/60">
-              <div
-                className={`h-full rounded-full transition-all duration-300 relative ${
-                  isFailed
-                    ? "bg-rose-500"
-                    : isCompleted
-                    ? "bg-emerald-500"
-                    : "bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-500"
-                }`}
-                style={{ width: `${Math.max(3, Math.min(100, progressPercent))}%` }}
-              >
-                {isRunning && (
-                  <div className="absolute inset-0 bg-white/20 animate-pulse" />
-                )}
+              <div className="w-full h-full rounded-full overflow-hidden relative">
+                <div
+                  className={`w-full h-full rounded-full transition-transform duration-150 ease-linear will-change-transform relative overflow-hidden ${
+                    isFailed
+                      ? "bg-rose-500"
+                      : isCompleted
+                      ? "bg-emerald-500"
+                      : "bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-500"
+                  }`}
+                  style={{
+                    transform: `translateX(${Math.max(3, Math.min(100, progressPercent)) - 100}%)`,
+                  }}
+                >
+                  {isRunning && (
+                    <div className="absolute inset-0 w-1/2 autocut-progress-shimmer pointer-events-none" />
+                  )}
+                </div>
               </div>
             </div>
 
             <p className="text-xs text-slate-500 flex items-center justify-between">
               <span>
                 {isRunning
-                  ? "Hệ thống đang thực thi FFmpeg libx264, vui lòng không tải lại trang..."
+                  ? mode === "analyze"
+                    ? "AI đang bóc băng & phân đoạn ở nền, vui lòng không tải lại trang..."
+                    : "Hệ thống đang thực thi FFmpeg libx264, vui lòng không tải lại trang..."
                   : isCompleted
-                  ? "Tất cả các mốc thời gian đã được áp dụng padding_start (0.3s) và padding_end (0.5s)."
+                  ? mode === "analyze"
+                    ? "Toàn bộ câu thoại và phân đoạn chủ đề đã được đồng bộ lên Timeline."
+                    : "Tất cả các mốc thời gian đã được áp dụng padding_start (0.3s) và padding_end (0.5s)."
                   : "Vui lòng kiểm tra lại kết nối hoặc file video nguồn."}
               </span>
               <span className="font-mono text-slate-400">
@@ -400,6 +409,8 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
                     className={`flex items-start gap-3 p-3 rounded-xl transition ${
                       st.status === "running"
                         ? "bg-indigo-50/70 border border-indigo-200/80"
+                        : st.status === "error"
+                        ? "bg-rose-50/70 border border-rose-200/80"
                         : st.status === "completed"
                         ? "bg-slate-50/80 border border-slate-100"
                         : "bg-white border border-slate-100/60 opacity-60"
@@ -410,6 +421,8 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
                         <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                       ) : st.status === "running" ? (
                         <Loader2 className="w-4 h-4 text-indigo-600 animate-spin" />
+                      ) : st.status === "error" ? (
+                        <AlertCircle className="w-4 h-4 text-rose-500" />
                       ) : (
                         <div className="w-4 h-4 rounded-full border border-slate-300 flex items-center justify-center text-[10px] text-slate-400 font-bold">
                           {i + 1}
@@ -423,6 +436,8 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
                           className={`text-sm font-bold ${
                             st.status === "running"
                               ? "text-indigo-900"
+                              : st.status === "error"
+                              ? "text-rose-800"
                               : st.status === "completed"
                               ? "text-slate-800"
                               : "text-slate-500"
@@ -433,6 +448,11 @@ export const ExportProgressModal: React.FC<ExportProgressModalProps> = ({
                         {st.status === "running" && (
                           <span className="text-[11px] font-bold text-indigo-600 bg-indigo-100/80 px-2 py-0.5 rounded-full">
                             Đang chạy...
+                          </span>
+                        )}
+                        {st.status === "error" && (
+                          <span className="text-[11px] font-bold text-rose-600 bg-rose-100/80 px-2 py-0.5 rounded-full">
+                            Gặp lỗi
                           </span>
                         )}
                       </div>

@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { User, SegmentsData } from "@/types";
+import { formatDisplayPercent } from "@/lib/analysisProgress";
 import { logoutUser } from "@/lib/auth";
 import { useRouter } from "next/navigation";
 import {
@@ -141,12 +142,18 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({
               {isAnalyzing ? (
                 <div className="flex items-center gap-1.5">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Đang phân tích AI: {Math.round(analysisProgress)}%</span>
+                  <span className="tabular-nums">
+                    Đang phân tích AI: {formatDisplayPercent(analysisProgress, analysisProgress >= 100)}%
+                  </span>
                   <div className="w-12 bg-indigo-200 rounded-full h-1.5 overflow-hidden ml-1">
                     <div
-                      className="bg-indigo-600 h-full rounded-full transition-all duration-300"
-                      style={{ width: `${Math.min(100, Math.max(5, analysisProgress))}%` }}
-                    />
+                      className="bg-indigo-600 w-full h-full rounded-full transition-transform duration-150 ease-linear will-change-transform relative overflow-hidden"
+                      style={{
+                        transform: `translateX(${Math.min(100, Math.max(3, analysisProgress)) - 100}%)`,
+                      }}
+                    >
+                      <div className="absolute inset-0 w-1/2 autocut-progress-shimmer pointer-events-none" />
+                    </div>
                   </div>
                 </div>
               ) : (

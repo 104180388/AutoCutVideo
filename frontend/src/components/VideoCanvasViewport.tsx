@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { Segment, JoinedVideoClip } from "@/types";
 import { formatTime } from "@/lib/utils";
+import { formatDisplayPercent } from "@/lib/analysisProgress";
 import { resolvePlayableVideoUrl } from "@/lib/videoLibrary";
 import { getVideoBlob } from "@/lib/videoStorage";
 import { resolveProtectedStreamUrl } from "@/lib/api";
@@ -604,9 +605,11 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
         {/* Right: Tỉ lệ 16:9 Landscape & Nút thao tác */}
         <div className="flex items-center gap-2">
           {isAnalyzing && (
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700 font-bold animate-pulse flex items-center gap-1">
+            <span className="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700 font-bold animate-pulse flex items-center gap-1">
               <Sparkles className="w-2.5 h-2.5 text-indigo-600 animate-spin" />
-              <span>⚡ Đang phân tích AI: {Math.round(analysisProgress)}%</span>
+              <span>
+                ⚡ Đang phân tích AI: {formatDisplayPercent(analysisProgress, analysisProgress >= 100)}%
+              </span>
             </span>
           )}
           <button
@@ -664,17 +667,21 @@ export const VideoCanvasViewport: React.FC<VideoCanvasViewportProps> = ({
                     <Sparkles className="w-6 h-6 text-amber-300 animate-pulse" />
                   </div>
                 </div>
-                <div className="text-3xl font-black font-mono text-white tracking-tight mb-1">
-                  {Math.round(analysisProgress)}%
+                <div className="text-3xl font-black font-mono tabular-nums text-white tracking-tight mb-1">
+                  {formatDisplayPercent(analysisProgress, analysisProgress >= 100)}%
                 </div>
                 <p className="text-xs font-bold text-indigo-200 mb-3 max-w-xs truncate">
                   {analysisStep || "Đang phân tích video bằng AI..."}
                 </p>
                 <div className="w-64 bg-slate-800 rounded-full h-2.5 overflow-hidden border border-slate-700 shadow-inner">
                   <div
-                    className="bg-gradient-to-r from-indigo-500 via-indigo-600 to-violet-500 h-full rounded-full transition-all duration-300 ease-out"
-                    style={{ width: `${Math.min(100, Math.max(5, analysisProgress))}%` }}
-                  />
+                    className="bg-gradient-to-r from-indigo-500 via-indigo-600 to-violet-500 w-full h-full rounded-full transition-transform duration-150 ease-linear will-change-transform relative overflow-hidden"
+                    style={{
+                      transform: `translateX(${Math.min(100, Math.max(3, analysisProgress)) - 100}%)`,
+                    }}
+                  >
+                    <div className="absolute inset-0 w-1/2 autocut-progress-shimmer pointer-events-none" />
+                  </div>
                 </div>
               </div>
             )}
