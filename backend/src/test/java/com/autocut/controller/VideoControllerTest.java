@@ -890,4 +890,59 @@ class VideoControllerTest {
         ResponseEntity<?> notFound = mockController.getExportJobStatus("non-existent-job-id");
         Assertions.assertEquals(HttpStatus.NOT_FOUND, notFound.getStatusCode());
     }
+
+    @Test
+    @DisplayName("F00: Upload trùng sha256_hash của user khác phải trả 409 CONFLICT và không ghi đè")
+    void testUploadDuplicateHash_DifferentOwner_Returns409() {
+        byte[] content = new byte[]{11, 22, 33, 44, 55, 66};
+        MockMultipartFile file = new MockMultipartFile("file", "dup_other.mp4", "video/mp4", content);
+
+        VideoEntity existingOfOwner10 = new VideoEntity("owner10_video.mp4", "somehash", "UPLOADED", 6L);
+        existingOfOwner10.setId(100L);
+        existingOfOwner10.setOwnerId(10L);
+
+        Mockito.when(videoRepository.findBySha256Hash(Mockito.anyString()))
+                .thenReturn(java.util.Optional.of(existingOfOwner10));
+
+        ResponseEntity<Map<String, Object>> res = controller.uploadSampleVideo(p(20L), file);
+
+        Assertions.assertEquals(HttpStatus.CONFLICT, res.getStatusCode());
+        Assertions.assertNotNull(res.getBody());
+        Assertions.assertEquals("VIDEO_HASH_CONFLICT", res.getBody().get("errorCode"));
+        Mockito.verify(videoRepository, Mockito.never()).save(Mockito.any(VideoEntity.class));
+    }
+
+    @Test
+    @DisplayName("F00: Upload trùng sha256_hash của cùng user thực hiện upsert và giữ nguyên videoId")
+    void testUploadDuplicateHash_SameOwner_UpsertsExistingVideo() throws Exception {
+        byte[] content = new byte[]{77, 88, 99, 10, 20, 30};
+        MockMultipartFile file = new MockMultipartFile("file", "dup_same.mp4", "video/mp4", content);
+
+        VideoEntity existingOfOwner10 = new VideoEntity("old_name.mp4", "somehash", "UPLOADED", 6L);
+        existingOfOwner10.setId(55L);
+        existingOfOwner10.setOwnerId(10L);
+        existingOfOwner10.setVersion(2L);
+
+        Mockito.when(videoRepository.findBySha256Hash(Mockito.anyString()))
+                .thenReturn(java.util.Optional.of(existingOfOwner10));
+        Mockito.when(videoRepository.save(Mockito.any(VideoEntity.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        ResponseEntity<Map<String, Object>> res = controller.uploadSampleVideo(p(10L), file);
+
+        Assertions.assertEquals(HttpStatus.OK, res.getStatusCode());
+        Assertions.assertNotNull(res.getBody());
+        Assertions.assertEquals(55L, res.getBody().get("videoId"));
+        Mockito.verify(videoRepository).save(Mockito.argThat(v ->
+                Long.valueOf(55L).equals(v.getId()) && "dup_same.mp4".equals(v.getFileName())
+        ));
+
+        String sha256 = (String) res.getBody().get("sha256");
+        Files.deleteIfExists(Paths.get("..", "transcripts", "dup_same_transcript.json"));
+        Files.deleteIfExists(Paths.get("transcripts", "dup_same_transcript.json"));
+        if (sha256 != null) {
+            Files.deleteIfExists(Paths.get("..", "uploads", sha256 + "_dup_same.mp4"));
+            Files.deleteIfExists(Paths.get("uploads", sha256 + "_dup_same.mp4"));
+        }
+    }
 }
