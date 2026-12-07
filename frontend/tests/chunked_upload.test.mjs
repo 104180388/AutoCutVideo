@@ -106,3 +106,25 @@ test("Ngắt mạng ở 60% (6/10 parts), nối lại phải tiếp tục từ p
     "Lần 2 chỉ được upload các part còn thiếu 7..10, tuyệt đối không làm lại 1..6"
   );
 });
+
+test("AD-5: đọc được thông điệp lỗi ở cả 3 định dạng backend", async () => {
+  // Backend mới: { error: { code, message } }
+  const modern = { error: { code: "AUTH_REQUIRED", message: "Cần đăng nhập để tải video lên" } };
+  // Backend cũ: { errorCode, error }
+  const legacy = { errorCode: "FILE_TOO_LARGE", error: "Kích thước tệp vượt quá giới hạn" };
+  // Rác: không phải JSON hợp lệ
+  const junk = {};
+
+  const calls = [modern, legacy, junk];
+  let idx = 0;
+  const fetchFn = async () => {
+    const body = calls[idx++];
+    return new Response(JSON.stringify(body), { status: 400 });
+  };
+
+  const file = new Blob([new Uint8Array(16)], { type: "video/mp4" });
+  Object.defineProperty(file, "name", { value: "a.mp4" });
+  const uploader = new ChunkedUploader({ file, fetchFn, retryBaseDelayMs: 1 });
+
+  await assert.rejects(() => uploader.start(), /Cần đăng nhập để tải video lên/);
+});

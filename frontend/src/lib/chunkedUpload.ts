@@ -1,5 +1,19 @@
 import { BACKEND_ORIGIN, apiFetch } from "./http.ts";
 
+/** AD-5: backend trả { error: { code, message } }; client cũ trả { error: "..." }. */
+function extractErrorMessage(body: unknown, fallback: string): string {
+  if (!body || typeof body !== "object") return fallback;
+  const err = (body as { error?: unknown }).error;
+  if (typeof err === "string" && err.trim()) return err;
+  if (err && typeof err === "object") {
+    const message = (err as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  const legacy = (body as { errorCode?: unknown }).errorCode;
+  if (typeof legacy === "string" && legacy.trim()) return legacy;
+  return fallback;
+}
+
 export const ALLOWED_VIDEO_EXTENSIONS = [".mp4", ".mov", ".mkv", ".webm", ".m4v"];
 export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
 const FINGERPRINT_SAMPLE_BYTES = 64 * 1024 * 1024; // 64 MB
@@ -214,10 +228,12 @@ export class ChunkedUploader {
     const partSize = initRes.partSize;
     const totalParts = initRes.totalParts;
 
+    // TS2802: tsconfig không khai báo "target" nên không lặp trực tiếp trên Set được.
+    // Dùng forEach thay vì hạ chuẩn biên dịch.
     this.completedBytes = 0;
-    for (const partNo of completedSet) {
+    completedSet.forEach((partNo) => {
       this.completedBytes += this.getPartByteLength(partNo, partSize);
-    }
+    });
     const resumedFromPercent =
       initRes.resumed && this.file.size > 0
         ? Math.round((this.completedBytes / this.file.size) * 100)
@@ -246,9 +262,7 @@ export class ChunkedUploader {
     if (!completeRes.ok) {
       const errBody = await completeRes.json().catch(() => ({}));
       throw new Error(
-        typeof errBody.error === "string"
-          ? errBody.error
-          : `Hoàn tất upload thất bại (HTTP ${completeRes.status})`
+        extractErrorMessage(errBody, `Hoàn tất upload thất bại (HTTP ${completeRes.status})`)
       );
     }
 
@@ -270,10 +284,7 @@ export class ChunkedUploader {
 
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
-      const msg =
-        typeof errBody.error === "string"
-          ? errBody.error
-          : `Không thể khởi tạo upload (HTTP ${res.status})`;
+      const msg = extractErrorMessage(errBody, `Không thể khởi tạo upload (HTTP ${res.status})`);
       throw new Error(msg);
     }
     return (await res.json()) as InitUploadResponse;
@@ -326,9 +337,7 @@ export class ChunkedUploader {
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
       throw new Error(
-        typeof errBody.error === "string"
-          ? errBody.error
-          : `Không thể xin presigned URL (HTTP ${res.status})`
+        extractErrorMessage(errBody, `Không thể xin presigned URL (HTTP ${res.status})`)
       );
     }
     const data = (await res.json()) as { urls: PresignPartItem[] };
