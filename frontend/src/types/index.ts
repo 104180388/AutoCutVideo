@@ -56,6 +56,7 @@ export interface JoinedVideoClip {
 
 export interface SegmentsData {
   videoId?: number;
+  version?: number;
   video: string;
   lesson: string;
   mode: string;
