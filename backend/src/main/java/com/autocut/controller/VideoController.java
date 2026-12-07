@@ -267,6 +267,22 @@ public class VideoController {
 
             String hash = cacheService.computeSha256(tempFile);
 
+            // F00: hash trùng của cùng user -> upsert; của user khác -> 409 Conflict (không ghi đè)
+            Optional<VideoEntity> existingByHash = videoRepository.findBySha256Hash(hash);
+            if (existingByHash.isPresent()) {
+                Long existingOwner = existingByHash.get().getOwnerId();
+                Long requesterId = principal != null ? principal.userId() : null;
+                if (existingOwner != null && !existingOwner.equals(requesterId)) {
+                    log.warn("Từ chối upload trùng hash từ user khác: hash={}, owner={}, requester={}",
+                            hash, existingOwner, requesterId);
+                    return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+                            "status", "ERROR",
+                            "errorCode", "VIDEO_HASH_CONFLICT",
+                            "error", "Video này đã tồn tại và thuộc quyền sở hữu của người dùng khác"
+                    ));
+                }
+            }
+
             String safeSlug = sanitizeStem(originalFilename);
             String ext = "";
             int dot = originalFilename.lastIndexOf('.');
@@ -299,8 +315,8 @@ public class VideoController {
                 publicUrl = "http://localhost:8080/api/video/stream/" + hash;
             }
 
-            // Lưu thông tin video vào Database
-            VideoEntity videoEntity = videoRepository.findBySha256Hash(hash).orElse(new VideoEntity());
+            // Lưu thông tin video vào Database (F00: upsert bản ghi hiện có nếu trùng hash cùng user)
+            VideoEntity videoEntity = existingByHash.orElseGet(VideoEntity::new);
             videoEntity.setFileName(originalFilename);
             videoEntity.setSha256Hash(hash);
             videoEntity.setFileSize(file.getSize());
@@ -342,6 +358,12 @@ public class VideoController {
 
             Map<String, Object> response = new HashMap<>();
             response.put("status", "SUCCESS");
+            if (videoEntity.getId() != null) {
+                response.put("videoId", videoEntity.getId());
+            }
+            if (videoEntity.getVersion() != null) {
+                response.put("version", videoEntity.getVersion());
+            }
             response.put("file_name", originalFilename);
             response.put("file_size", file.getSize());
             response.put("sha256", hash);
