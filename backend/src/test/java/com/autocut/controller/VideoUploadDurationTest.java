@@ -48,6 +48,13 @@ class VideoUploadDurationTest {
         r2Service = Mockito.mock(CloudflareR2Service.class);
         videoRepository = Mockito.mock(VideoRepository.class);
         controller = new VideoController(cacheService, configService, r2Service, videoRepository);
+
+        // F02: kiem quyen gio vo dieu kien; test nay chi quan tam duration nen
+        // tiem AccessService "cho phep tat ca".
+        com.autocut.auth.AccessService access = Mockito.mock(com.autocut.auth.AccessService.class);
+        Mockito.when(access.visibleOnly(Mockito.any(), Mockito.any()))
+                .thenAnswer(inv -> java.util.List.copyOf(inv.getArgument(1)));
+        controller.setAccessService(access);
     }
 
     @AfterEach
@@ -69,7 +76,7 @@ class VideoUploadDurationTest {
         MockMultipartFile file = new MockMultipartFile(
                 "file", "duration_probe_test.mp4", "video/mp4", new byte[]{0, 1, 2, 3, 4, 5, 6, 7});
 
-        ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(file);
+        ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(null, file);
 
         Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
         Assertions.assertNotNull(response.getBody());
@@ -88,7 +95,7 @@ class VideoUploadDurationTest {
         MockMultipartFile file = new MockMultipartFile(
                 "file", "duration_probe_test.mp4", "video/mp4", new byte[]{0, 1, 2, 3, 4, 5, 6, 7});
 
-        controller.uploadSampleVideo(file);
+        controller.uploadSampleVideo(null, file);
 
         ArgumentCaptor<VideoEntity> captor = ArgumentCaptor.forClass(VideoEntity.class);
         Mockito.verify(videoRepository, Mockito.atLeastOnce()).save(captor.capture());
@@ -108,7 +115,7 @@ class VideoUploadDurationTest {
         MockMultipartFile file = new MockMultipartFile(
                 "file", "duration_probe_test.mp4", "video/mp4", new byte[]{0, 1, 2, 3, 4, 5, 6, 7});
 
-        ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(file);
+        ResponseEntity<Map<String, Object>> response = controller.uploadSampleVideo(null, file);
         Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
 
         Object transcriptObj = response.getBody().get("transcript");

@@ -52,6 +52,13 @@ class JobControllerTest {
     @Autowired
     private UserRepository userRepository;
 
+    /** F02: can don video truoc users — xem chu thich trong setUp(). */
+    @Autowired
+    private com.autocut.repository.VideoRepository videoRepository;
+
+    @Autowired
+    private com.autocut.auth.VideoAccessRepository videoAccessRepository;
+
     private UserEntity owner;
     private UserEntity stranger;
 
@@ -60,6 +67,9 @@ class JobControllerTest {
         mvc = MockMvcBuilders.webAppContextSetup(context)
                 .apply(SecurityMockMvcConfigurers.springSecurity())
                 .build();
+        // F02: videos.owner_id -> users, nen phai xoa video truoc users.
+        videoAccessRepository.deleteAll();
+        videoRepository.deleteAll();
         jobRepository.deleteAll();
         userRepository.deleteAll();
         owner = userRepository.save(new UserEntity("job-ctl-owner@test.local", "x", "Chủ", "INSTRUCTOR"));

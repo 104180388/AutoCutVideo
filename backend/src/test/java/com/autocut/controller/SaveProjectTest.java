@@ -1,5 +1,7 @@
 package com.autocut.controller;
 
+import com.autocut.auth.AuthException;
+import com.autocut.auth.AuthPrincipal;
 import com.autocut.repository.VideoRepository;
 import com.autocut.service.CacheService;
 import com.autocut.service.CloudflareR2Service;
@@ -29,6 +31,10 @@ import static org.mockito.Mockito.when;
 
 class SaveProjectTest {
 
+    /** Hai userId khác nhau dùng xuyên suốt bộ test. */
+    private static final long USER_A = 9001L;
+    private static final long USER_B = 9002L;
+
     private ConfigService configService;
     private CacheService cacheService;
     private CloudflareR2Service r2Service;
@@ -45,13 +51,22 @@ class SaveProjectTest {
         controller = new VideoController(cacheService, configService, r2Service, videoRepository);
 
         when(r2Service.uploadFile(any(Path.class), anyString()))
-                .thenReturn("https://pub-603b1f9629e046de80cf86f3f046ca84.r2.dev/autocut/users/test/project.json");
+                .thenReturn("https://pub-603b1f9629e046de80cf86f3f046ca84.r2.dev/autocut/users/9001/project.json");
     }
 
-    private Path resolveUserDir(String user, String lesson) {
-        Path direct = Paths.get("output", "users", user, lesson);
+    /**
+     * F02 FR-7: khoá thư mục output lấy từ JWT. Test cũ truyền payload["user"] —
+     * hành vi đó đã bị bỏ vì nó cho phép ghi vào thư mục của người khác.
+     */
+    private static AuthPrincipal principal(long userId) {
+        return new AuthPrincipal(userId, "user" + userId + "@test.local", "INSTRUCTOR", false, "jti-" + userId);
+    }
+
+    private Path resolveUserDir(long userId, String lesson) {
+        String key = String.valueOf(userId);
+        Path direct = Paths.get("output", "users", key, lesson);
         if (Files.exists(direct)) return direct;
-        Path root = Paths.get("..", "output", "users", user, lesson);
+        Path root = Paths.get("..", "output", "users", key, lesson);
         if (Files.exists(root)) return root;
         return direct;
     }
@@ -60,7 +75,7 @@ class SaveProjectTest {
     void tearDown() throws IOException {
         for (Path base : List.of(Paths.get("output", "users"), Paths.get("..", "output", "users"))) {
             if (Files.exists(base)) {
-                for (String testUser : List.of("test_u01", "test_u02", "____test_hack___")) {
+                for (String testUser : List.of(String.valueOf(USER_A), String.valueOf(USER_B), "____test_hack___")) {
                     Path uDir = base.resolve(testUser);
                     if (Files.exists(uDir)) {
                         Files.walk(uDir)
@@ -77,7 +92,6 @@ class SaveProjectTest {
     @DisplayName("1. Lưu dự án thành công: tạo đủ project.json, segments.json và trả về HTTP 200")
     void testSaveProjectSuccess() throws Exception {
         Map<String, Object> payload = Map.of(
-                "user", "test_u01",
                 "lesson", "Bai05_VongLap",
                 "video", "vibe_short.mp4",
                 "duration", 120.0,
@@ -86,7 +100,7 @@ class SaveProjectTest {
                 )
         );
 
-        ResponseEntity<?> response = controller.saveProject(payload);
+        ResponseEntity<?> response = controller.saveProject(principal(USER_A), payload);
 
         Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
         Assertions.assertNotNull(response.getBody());
@@ -96,7 +110,7 @@ class SaveProjectTest {
         Assertions.assertEquals("SAVED", body.get("status"));
         Assertions.assertTrue(body.containsKey("cloudUrl"));
 
-        Path userDir = resolveUserDir("test_u01", "Bai05_VongLap");
+        Path userDir = resolveUserDir(USER_A, "Bai05_VongLap");
         Path projectFile = userDir.resolve("project.json");
         Path segmentsFile = userDir.resolve("segments.json");
 
@@ -105,32 +119,31 @@ class SaveProjectTest {
 
         // Kiểm tra nội dung project.json
         Map<?, ?> readMeta = objectMapper.readValue(projectFile.toFile(), Map.class);
-        Assertions.assertEquals("test_u01", readMeta.get("user"));
+        Assertions.assertEquals(String.valueOf(USER_A), String.valueOf(readMeta.get("user")),
+                "project.json phải ghi khoá thư mục là userId lấy từ JWT");
         Assertions.assertEquals("2.0", readMeta.get("schemaVersion"));
         Assertions.assertNotNull(readMeta.get("savedAt"));
     }
 
     @Test
-    @DisplayName("2. Kiểm thử phân lập người dùng: u01 và u02 lưu cùng tên bài không bị đè dữ liệu")
+    @DisplayName("2. Phân lập người dùng: hai userId lưu cùng tên bài không bị đè dữ liệu")
     void testSaveProjectUserIsolation() throws Exception {
-        Map<String, Object> payload1 = Map.of(
-                "user", "test_u01",
+        Map<String, Object> payloadA = Map.of(
                 "lesson", "ChungTenBai",
                 "video", "vid1.mp4",
-                "customNote", "Ghi chú của u01"
+                "customNote", "Ghi chú của A"
         );
-        Map<String, Object> payload2 = Map.of(
-                "user", "test_u02",
+        Map<String, Object> payloadB = Map.of(
                 "lesson", "ChungTenBai",
                 "video", "vid2.mp4",
-                "customNote", "Ghi chú của u02"
+                "customNote", "Ghi chú của B"
         );
 
-        controller.saveProject(payload1);
-        controller.saveProject(payload2);
+        controller.saveProject(principal(USER_A), payloadA);
+        controller.saveProject(principal(USER_B), payloadB);
 
-        Path p1 = resolveUserDir("test_u01", "ChungTenBai").resolve("project.json");
-        Path p2 = resolveUserDir("test_u02", "ChungTenBai").resolve("project.json");
+        Path p1 = resolveUserDir(USER_A, "ChungTenBai").resolve("project.json");
+        Path p2 = resolveUserDir(USER_B, "ChungTenBai").resolve("project.json");
 
         Assertions.assertTrue(Files.exists(p1));
         Assertions.assertTrue(Files.exists(p2));
@@ -138,20 +151,41 @@ class SaveProjectTest {
         Map<?, ?> read1 = objectMapper.readValue(p1.toFile(), Map.class);
         Map<?, ?> read2 = objectMapper.readValue(p2.toFile(), Map.class);
 
-        Assertions.assertEquals("Ghi chú của u01", read1.get("customNote"));
-        Assertions.assertEquals("Ghi chú của u02", read2.get("customNote"));
+        Assertions.assertEquals("Ghi chú của A", read1.get("customNote"));
+        Assertions.assertEquals("Ghi chú của B", read2.get("customNote"));
     }
 
     @Test
-    @DisplayName("3. Tự động làm sạch tên người dùng và bài giảng có ký tự đặc biệt nguy hiểm")
+    @DisplayName("3. Body gửi kèm \"user\" của người khác BỊ BỎ QUA — dữ liệu vẫn vào thư mục người gọi")
+    void testSaveProjectIgnoresUserInBody() throws Exception {
+        // Lỗ hổng cũ: payload["user"] quyết định thư mục, nên gửi user của người
+        // khác là ghi đè dự án của họ. Sau F02 FR-7, body bị bỏ qua.
+        Map<String, Object> payload = Map.of(
+                "user", String.valueOf(USER_B),
+                "lesson", "BiChiem",
+                "video", "x.mp4",
+                "customNote", "A ghi vào thư mục B"
+        );
+
+        ResponseEntity<?> response = controller.saveProject(principal(USER_A), payload);
+        Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
+
+        Path mine = resolveUserDir(USER_A, "BiChiem").resolve("project.json");
+        Path victims = resolveUserDir(USER_B, "BiChiem").resolve("project.json");
+
+        Assertions.assertTrue(Files.exists(mine), "Phải ghi vào thư mục của người gọi");
+        Assertions.assertFalse(Files.exists(victims), "KHÔNG được ghi vào thư mục người khác");
+    }
+
+    @Test
+    @DisplayName("4. Tên bài giảng có ký tự đặc biệt vẫn được làm sạch, không thoát thư mục")
     void testSaveProjectSanitize() {
         Map<String, Object> payload = Map.of(
-                "user", "../../test:hack/?*",
                 "lesson", "Bài Giảng 01: C/C++",
                 "video", "test.mp4"
         );
 
-        ResponseEntity<?> response = controller.saveProject(payload);
+        ResponseEntity<?> response = controller.saveProject(principal(USER_A), payload);
         Assertions.assertEquals(HttpStatus.OK, response.getStatusCode());
 
         @SuppressWarnings("unchecked")
@@ -160,10 +194,19 @@ class SaveProjectTest {
     }
 
     @Test
-    @DisplayName("4. Nạp lại dự án đã lưu (GET /api/video/load) trả về đúng dữ liệu project và segments")
+    @DisplayName("5. Chưa đăng nhập -> 401, KHÔNG lặng lẽ rơi về thư mục admin")
+    void testSaveProjectRequiresLogin() {
+        Map<String, Object> payload = Map.of("lesson", "Bai05_VongLap", "video", "x.mp4");
+
+        AuthException ex = Assertions.assertThrows(AuthException.class,
+                () -> controller.saveProject(null, payload));
+        Assertions.assertEquals("AUTH_REQUIRED", ex.getCode());
+    }
+
+    @Test
+    @DisplayName("6. Nạp lại dự án đã lưu trả về đúng dữ liệu project và segments")
     void testLoadProjectSuccess() {
         Map<String, Object> payload = Map.of(
-                "user", "test_u01",
                 "lesson", "Bai05_VongLap",
                 "video", "Bai05_VongLap.mp4",
                 "segments", List.of(
@@ -171,9 +214,9 @@ class SaveProjectTest {
                 )
         );
 
-        controller.saveProject(payload);
+        controller.saveProject(principal(USER_A), payload);
 
-        ResponseEntity<?> loadResp = controller.loadProject("Bai05_VongLap", "test_u01", "Bai05_VongLap.mp4");
+        ResponseEntity<?> loadResp = controller.loadProject(principal(USER_A), "Bai05_VongLap", "Bai05_VongLap.mp4");
         Assertions.assertEquals(HttpStatus.OK, loadResp.getStatusCode());
 
         @SuppressWarnings("unchecked")
@@ -185,9 +228,24 @@ class SaveProjectTest {
     }
 
     @Test
-    @DisplayName("5. Nạp dự án chưa từng lưu trả về HTTP 404 NOT_FOUND")
+    @DisplayName("7. B không nạp được dự án của A dù biết đúng tên bài")
+    void testLoadProjectCannotReadOtherUser() {
+        Map<String, Object> payload = Map.of(
+                "lesson", "CuaRiengA",
+                "video", "a.mp4",
+                "segments", List.of(Map.of("id", "s1", "topic", "A", "start", 0.0, "end", 5.0))
+        );
+        controller.saveProject(principal(USER_A), payload);
+
+        ResponseEntity<?> asB = controller.loadProject(principal(USER_B), "CuaRiengA", null);
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, asB.getStatusCode(),
+                "B không được đọc dự án của A — kể cả khi biết đúng tên bài");
+    }
+
+    @Test
+    @DisplayName("8. Nạp dự án chưa từng lưu trả về HTTP 404 NOT_FOUND")
     void testLoadProjectNotFound() {
-        ResponseEntity<?> loadResp = controller.loadProject("Bai_Chua_Luu_Never_Exist", "test_u01", null);
+        ResponseEntity<?> loadResp = controller.loadProject(principal(USER_A), "Bai_Chua_Luu_Never_Exist", null);
         Assertions.assertEquals(HttpStatus.NOT_FOUND, loadResp.getStatusCode());
     }
 }

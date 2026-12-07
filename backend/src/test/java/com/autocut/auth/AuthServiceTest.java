@@ -217,7 +217,12 @@ class AuthServiceTest {
         };
         when(userRepository.existsByRoleIgnoreCase("ADMIN")).thenReturn(false);
 
-        BootstrapAdminRunner runner = new BootstrapAdminRunner(userRepository, emptyEnv, passwordEncoder);
+        BootstrapAdminRunner runner = new BootstrapAdminRunner(
+                userRepository,
+                Mockito.mock(com.autocut.repository.VideoRepository.class),
+                Mockito.mock(com.autocut.auth.AccessService.class),
+                emptyEnv,
+                passwordEncoder);
         runner.run(new DefaultApplicationArguments());
 
         verify(userRepository, never()).save(any());
