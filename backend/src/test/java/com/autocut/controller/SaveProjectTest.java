@@ -248,4 +248,95 @@ class SaveProjectTest {
         ResponseEntity<?> loadResp = controller.loadProject(principal(USER_A), "Bai_Chua_Luu_Never_Exist", null);
         Assertions.assertEquals(HttpStatus.NOT_FOUND, loadResp.getStatusCode());
     }
+
+    @Test
+    @DisplayName("9. F00: POST /save nhận videoId, không tạo bản ghi mới và tăng version")
+    void testSaveProject_WithVideoId_DoesNotCreateNewRecordAndIncrementsVersion() {
+        com.autocut.entity.VideoEntity existing = new com.autocut.entity.VideoEntity("Bai05.mp4", "h1", "UPLOADED", 100L);
+        existing.setId(42L);
+        existing.setOwnerId(USER_A);
+        existing.setVersion(1L);
+
+        when(videoRepository.findById(42L)).thenReturn(java.util.Optional.of(existing));
+        when(videoRepository.save(any(com.autocut.entity.VideoEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Map<String, Object> payload = Map.of(
+                "videoId", 42L,
+                "baseVersion", 1L,
+                "lesson", "F00_Save_Test",
+                "video", "Bai05.mp4",
+                "segments", List.of(Map.of("id", "seg_1", "topic", "Mo dau", "start", 0.0, "end", 10.0))
+        );
+
+        ResponseEntity<?> resp = controller.saveProject(principal(USER_A), payload);
+        Assertions.assertEquals(HttpStatus.OK, resp.getStatusCode());
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) resp.getBody();
+        Assertions.assertNotNull(body);
+        Assertions.assertEquals(42L, body.get("videoId"));
+        Assertions.assertEquals(2L, body.get("version"));
+        Mockito.verify(videoRepository).save(Mockito.argThat(v -> Long.valueOf(42L).equals(v.getId())));
+    }
+
+    @Test
+    @DisplayName("10. F00: POST /save với version lạc hậu trả 409 CONFLICT kèm bản mới nhất")
+    void testSaveProject_StaleVersion_Returns409WithLatestSnapshot() {
+        com.autocut.entity.VideoEntity existing = new com.autocut.entity.VideoEntity("Bai05.mp4", "h1", "UPLOADED", 100L);
+        existing.setId(42L);
+        existing.setOwnerId(USER_A);
+        existing.setVersion(5L);
+
+        when(videoRepository.findById(42L)).thenReturn(java.util.Optional.of(existing));
+        when(videoRepository.save(any(com.autocut.entity.VideoEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // Lưu trước bản mới nhất trên đĩa (không truyền baseVersion cũ)
+        Map<String, Object> latestPayload = Map.of(
+                "videoId", 42L,
+                "lesson", "F00_Version_Test",
+                "video", "Bai05.mp4",
+                "segments", List.of(Map.of("id", "seg_latest", "topic", "Ban moi nhat", "start", 0.0, "end", 20.0))
+        );
+        existing.setVersion(4L);
+        controller.saveProject(principal(USER_A), latestPayload);
+        existing.setVersion(5L);
+
+        // Client cũ gửi baseVersion=2 (lạc hậu)
+        Map<String, Object> stalePayload = Map.of(
+                "videoId", 42L,
+                "baseVersion", 2L,
+                "lesson", "F00_Version_Test",
+                "video", "Bai05.mp4",
+                "segments", List.of(Map.of("id", "seg_old", "topic", "Ban cu", "start", 0.0, "end", 5.0))
+        );
+
+        ResponseEntity<?> conflictResp = controller.saveProject(principal(USER_A), stalePayload);
+        Assertions.assertEquals(HttpStatus.CONFLICT, conflictResp.getStatusCode());
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) conflictResp.getBody();
+        Assertions.assertNotNull(body);
+        Assertions.assertEquals("VERSION_CONFLICT", body.get("errorCode"));
+        Assertions.assertEquals(42L, body.get("videoId"));
+        Assertions.assertEquals(5L, body.get("latestVersion"));
+        Assertions.assertNotNull(body.get("latestSegments"));
+        Assertions.assertNotNull(body.get("latestProject"));
+    }
+
+    @Test
+    @DisplayName("11. F00: POST /save với videoId của user khác trả 404 NOT_FOUND")
+    void testSaveProject_OtherOwnersVideoId_Returns404() {
+        com.autocut.entity.VideoEntity existing = new com.autocut.entity.VideoEntity("Bai05.mp4", "h1", "UPLOADED", 100L);
+        existing.setId(42L);
+        existing.setOwnerId(USER_A);
+
+        when(videoRepository.findById(42L)).thenReturn(java.util.Optional.of(existing));
+
+        ResponseEntity<?> resp = controller.saveProject(principal(USER_B), Map.of(
+                "videoId", 42L,
+                "lesson", "Hack",
+                "segments", List.of()
+        ));
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, resp.getStatusCode());
+    }
 }
