@@ -202,6 +202,44 @@ export async function fetchConfig(): Promise<ApiResponse<Record<string, unknown>
   }
 }
 
+export interface VideoPeaksResponse {
+  lesson?: string;
+  sampleRate?: number;
+  peaksPerSecond?: number;
+  duration?: number;
+  peaks: number[];
+}
+
+/**
+ * Lấy dữ liệu sóng âm thật (peaks.json) từ Backend (GET /api/video/peaks)
+ */
+export async function fetchVideoPeaks(
+  lesson: string,
+  user = "admin",
+  videoName?: string
+): Promise<ApiResponse<VideoPeaksResponse>> {
+  try {
+    const params = new URLSearchParams({ lesson, user });
+    if (videoName && videoName.trim()) {
+      params.set("video", videoName.trim());
+    }
+    const res = await apiFetch(`${API_BASE}/peaks?${params.toString()}`, {
+      method: "GET",
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP error ${res.status}: ${res.statusText}`);
+    }
+    const data: VideoPeaksResponse = await res.json();
+    return { data, source: "api" };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : "Không thể tải dữ liệu sóng âm",
+      source: "fallback",
+    };
+  }
+}
+
 export interface RenderedClipItem {
   file: string;
   sizeBytes: number;
