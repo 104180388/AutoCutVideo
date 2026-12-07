@@ -134,6 +134,32 @@ def _matches_media_candidate(path: Path, clean_vname: str, file_hash: Optional[s
 
 _VIDEO_HEADER_RE = re.compile(r'"video"\s*:\s*"((?:\\.|[^"\\])*)"')
 
+# Độ sâu tối đa khi dò tệp media trong uploads/input/output.
+# output/ chứa cấu trúc output/<bài giảng>/<phần>/<clip>.mp4 nên phải đệ quy,
+# nhưng vẫn giới hạn để không quét lan sang thư mục lạ hoặc quá tốn I/O.
+MEDIA_SEARCH_MAX_DEPTH = 3
+
+
+def _iter_media_files(base_dir: Path, max_depth: int = MEDIA_SEARCH_MAX_DEPTH):
+    """Sinh ra các tệp media trong ``base_dir`` tới ``max_depth`` cấp con.
+
+    Trước đây chỗ gọi chỉ dùng ``iterdir()`` nên chỉ thấy tệp ở cấp 1; clip đã
+    cắt nằm trong ``output/<bài giảng>/<phần>/`` không bao giờ được tìm thấy và
+    pipeline báo EMPTY_TRANSCRIPT dù tệp có thật.
+    """
+    if not base_dir.exists() or not base_dir.is_dir():
+        return
+    base_depth = len(base_dir.parts)
+    for root, dirs, files in os.walk(base_dir):
+        depth = len(Path(root).parts) - base_depth
+        if depth >= max_depth:
+            dirs[:] = []  # không đi sâu hơn nữa
+        dirs.sort()
+        for name in sorted(files):
+            candidate = Path(root) / name
+            if _is_media_file(candidate):
+                yield candidate
+
 
 def _peek_transcript_video_name(path: Path) -> Optional[str]:
     """Đọc 1 KB đầu của file transcript để lấy trường 'video' mà không nạp mảng sentences vào RAM."""
@@ -423,9 +449,8 @@ def _find_matching_transcript_or_video(
     for u_dir in search_media_dirs:
         if not u_dir.exists():
             continue
-        for entry in sorted(u_dir.iterdir()):
-            if not entry.is_file() or not _is_media_file(entry):
-                continue
+        # Đệ quy có giới hạn: clip đã cắt nằm ở output/<bài giảng>/<phần>/<clip>.mp4
+        for entry in _iter_media_files(u_dir):
             if _matches_media_candidate(entry, clean_vname, file_hash=file_hash):
                 video_candidates.append(entry)
     if clean_vname:
@@ -570,9 +595,22 @@ def _find_matching_transcript_or_video(
             except OSError:
                 pass
 
-    # 4. Nếu không có file video vật lý và không force bóc băng lại, tìm trong transcripts/*.json hoặc mock-data
+    # 4. Tìm trong transcripts/*.json hoặc cache/*.json.
+    #
+    # `force` chỉ có nghĩa "bóc băng lại từ tệp gốc". Khi KHÔNG tìm thấy tệp gốc
+    # (video đã bị xoá sau khi cắt, hoặc clip nằm ngoài phạm vi dò) thì vẫn phải
+    # dùng transcript có sẵn — trước đây `force` chặn luôn nhánh này nên người
+    # dùng bấm "Phân tích lại" là chắc chắn nhận EMPTY_TRANSCRIPT dù transcript
+    # vẫn còn trong transcripts/.
     json_candidates = []
-    if not force:
+    transcript_fallback_after_force = bool(force and not unique_vids)
+    if not force or transcript_fallback_after_force:
+        if transcript_fallback_after_force:
+            logger.warning(
+                "[CLI] --force nhưng không tìm thấy tệp video gốc của '%s'; "
+                "dùng transcript có sẵn thay vì bóc băng lại.",
+                clean_vname,
+            )
         if TRANSCRIPTS_DIR.exists():
             json_candidates.extend(sorted(TRANSCRIPTS_DIR.glob("*_transcript.json")))
         if cache_dir.exists():
@@ -756,9 +794,13 @@ def run_backend_analysis(
     # thành công mà màn hình không đổi gì, người dùng tưởng AI bị treo.
     if transcript is None or not getattr(transcript, "sentences", None):
         message = (
-            "Không nhận được lời thoại từ video "
-            f"'{video_name}'. Video có thể không có tiếng, hoặc tệp không nằm trong "
-            "input/, uploads/, output/."
+            f"Không nhận được lời thoại từ video '{video_name}'. "
+            "Đã dò tệp media (tối đa "
+            f"{MEDIA_SEARCH_MAX_DEPTH} cấp) trong: input/, uploads/, backend/uploads/, "
+            "output/, backend/output/ và không khớp tên; đồng thời không có transcript "
+            "nào trong transcripts/ khớp tên video này. "
+            "Kiểm tra: tệp có tiếng hay không, tên tệp có trùng tên video không, "
+            "và tệp có nằm trong một trong các thư mục trên không."
         )
         print(f"[AI] ERROR EMPTY_TRANSCRIPT: {message}", file=sys.stderr, flush=True)
         sys.exit(2)
