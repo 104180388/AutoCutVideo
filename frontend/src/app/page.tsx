@@ -1394,6 +1394,7 @@ export default function Home() {
       forceRefresh: shouldForce,
     });
 
+    let analysisSettled = false;
     try {
       const libVideos = getLibraryVideos();
       const analyzedClipsData: Array<{
@@ -1459,6 +1460,7 @@ export default function Home() {
         }
 
         if (clipSegments.length === 0 && backendHttpError) {
+          analysisSettled = true;
           failAnalysisProgress(backendHttpError, "Phân tích AI trên Backend gặp lỗi.");
           showToast("error", `❌ Lỗi phân tích AI: ${backendHttpError}`);
           return;
@@ -1646,6 +1648,7 @@ export default function Home() {
       setLibraryCards(syncLibraryCardsFromLibrary(getLibraryVideos()));
       setUndoStack([]);
       setRedoStack([]);
+      analysisSettled = true;
       await finishAnalysisProgress(
         `Đã hoàn tất phân tích ${normalizedSegs.length} phân đoạn và bóc băng ${allSentences.length} câu thoại!`
       );
@@ -1657,8 +1660,13 @@ export default function Home() {
     } catch (err) {
       console.error("Lỗi trong quá trình phân tích AI:", err);
       const errMsg = err instanceof Error ? err.message : "Đã có lỗi xảy ra khi phân tích AI";
+      analysisSettled = true;
       failAnalysisProgress(errMsg, "Phân tích AI gặp lỗi.");
       showToast("error", `Lỗi phân tích AI: ${err instanceof Error ? err.message : "Thất bại"}`);
+    } finally {
+      if (!analysisSettled) {
+        failAnalysisProgress("Tiến trình phân tích AI đã bị ngắt giữa chừng.");
+      }
     }
   }, [
     joinedVideos,
