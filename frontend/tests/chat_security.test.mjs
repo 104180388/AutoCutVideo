@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   isValidJwtSecret,
   sanitizeChatRequestBody,
@@ -179,5 +182,25 @@ describe("isValidJwtSecret & sanitizeChatRequestBody", () => {
     assert.equal(oversized.videoContext?.segments?.length, 500);
     assert.equal(oversized.videoContext?.transcript?.length, 5000);
     assert.equal(oversized.videoContext?.joinedVideos?.length, 50);
+  });
+});
+
+describe("API key priority & route rate-limit wiring", () => {
+  const TESTS_DIR = path.dirname(fileURLToPath(import.meta.url));
+  const CHAT_ROUTE = path.join(TESTS_DIR, "../src/app/api/chat/route.ts");
+  const GROQ_ROUTE = path.join(TESTS_DIR, "../src/app/api/groq/route.ts");
+
+  it("prioritizes server envKey over client customKey in /api/chat", () => {
+    const chatSrc = fs.readFileSync(CHAT_ROUTE, "utf-8");
+    assert.match(chatSrc, /const envKey\s*=\s*resolveEnvKey\(\s*\[\s*"GROQ_API_KEY"\s*,\s*"WHISPER_API_KEY"\s*\]\s*\)/);
+    assert.match(chatSrc, /const groqKey\s*=\s*envKey\s*\|\|\s*customKey\b/);
+    assert.doesNotMatch(chatSrc, /customKey\s*\|\|\s*(?:envKey|resolveEnvKey)/);
+  });
+
+  it("retains checkRateLimit in both /api/chat and /api/groq", () => {
+    const chatSrc = fs.readFileSync(CHAT_ROUTE, "utf-8");
+    const groqSrc = fs.readFileSync(GROQ_ROUTE, "utf-8");
+    assert.match(chatSrc, /checkRateLimit\(/);
+    assert.match(groqSrc, /checkRateLimit\(/);
   });
 });

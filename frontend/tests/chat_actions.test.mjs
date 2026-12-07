@@ -1652,6 +1652,8 @@ describe("describeChatAction & selectRelevantTranscript & buildChatSystemPrompt"
     );
     // Updated spec: frontend must never auto-apply proposed segment edits before explicit user confirmation
     assert.doesNotMatch(panelSrc, /if\s*\(\s*proposedActions\.length\s*>\s*0\s*&&\s*!requiresConfirmation\s*\)/);
+    // Avoid dead-code contract: chat panel consumes server requiresConfirmation alongside safety invariant
+    assert.match(panelSrc, /data\.requiresConfirmation/);
 
     assert.match(pageSrc, /onApplySegments=\{handleApplyChatSegments\}/);
     assert.match(pageSrc, /onUndo=\{handleUndo\}/);
