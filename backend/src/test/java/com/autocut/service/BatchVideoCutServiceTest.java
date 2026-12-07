@@ -58,6 +58,56 @@ class BatchVideoCutServiceTest {
     }
 
     @Test
+    @DisplayName("1b. F02 FR-7: ownerKey từ JWT thắng user trong body")
+    void testSubmitCutJobIgnoresUserInBody() throws Exception {
+        List<Segment> segments = List.of(
+            new Segment("seg_1", 1, "01_Phan", 1, "Chu de", "chu-de", "S0001", "S0005", 0.0, 10.0, null)
+        );
+        // Body khai user "9999" (người khác); JWT là "7009".
+        CutRequestDTO req = new CutRequestDTO("9999", "lesson_x", "video.mp4", 60.0, segments);
+
+        // Dọn trước khi submit để không phụ thuộc rác lần chạy trước và không
+        // xoá mất thư mục mà thread nền vừa tạo.
+        Path base = resolveOutputUsersDir();
+        cleanup(base.resolve("9999"));
+        cleanup(base.resolve("7009"));
+
+        // Job chạy nền sẽ tạo thư mục theo state.user — phải là 7009.
+        CutJobResponse resp = service.submitCutJob(req, "7009");
+        assertNotNull(resp);
+        assertNotNull(resp.jobId(), "Phải tạo được job");
+
+        // Thư mục được tạo trong thread nền — chờ tối đa 3 giây.
+        long waitStart = System.currentTimeMillis();
+        while (!Files.exists(base.resolve("7009").resolve("lesson_x"))
+                && System.currentTimeMillis() - waitStart < 3000) {
+            Thread.sleep(50);
+        }
+
+        assertFalse(Files.exists(base.resolve("9999").resolve("lesson_x")),
+            "KHÔNG được tạo thư mục của user trong body (9999)");
+        assertTrue(Files.exists(base.resolve("7009").resolve("lesson_x")),
+            "Phải tạo thư mục của người gọi (7009), có: "
+                + Files.exists(base.resolve("7009").resolve("lesson_x")));
+        cleanup(base.resolve("7009"));
+    }
+
+    private static Path resolveOutputUsersDir() {
+        Path direct = Path.of("output", "users");
+        if (Files.exists(direct)) return direct;
+        return Path.of("..", "output", "users");
+    }
+
+    private static void cleanup(Path dir) {
+        if (!Files.exists(dir)) return;
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try { Files.deleteIfExists(p); } catch (Exception ignored) { }
+            });
+        } catch (Exception ignored) { }
+    }
+
+    @Test
     @DisplayName("2. Kiểm tra định dạng thời gian YouTube mm:ss và hh:mm:ss")
     void testFormatTimestamp() {
         assertEquals("00:00", service.formatTimestamp(0.0));

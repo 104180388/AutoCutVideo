@@ -97,6 +97,15 @@ class AuthControllerIntegrationTest {
                 mvc.perform(get("/api/video/list"))
                                 .andExpect(status().isOk());
 
+                // F02/AD-5: API upload chia khúc là API mới nên phải yêu cầu JWT.
+                // Trước khi vá, request ẩn danh này trả 201 và tạo phiên trong
+                // thư mục 'guest' dùng chung cho mọi khách.
+                mvc.perform(post("/api/v1/uploads")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"fileName\":\"probe.mp4\",\"fileSize\":1048576,"
+                                                + "\"contentType\":\"video/mp4\",\"fingerprint\":\"fp-probe\"}"))
+                                .andExpect(status().isUnauthorized());
+
                 UserEntity user = createTestUser("MatKhau123", false);
 
                 MvcResult loginResult = mvc.perform(post("/api/v1/auth/login")

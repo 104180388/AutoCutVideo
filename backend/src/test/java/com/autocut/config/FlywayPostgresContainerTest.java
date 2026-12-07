@@ -53,15 +53,15 @@ class FlywayPostgresContainerTest {
                 .load()
                 .migrate();
 
-        // V1__baseline.sql + V202611251030__auth.sql (F01) + V202612011200__create_jobs.sql (F09)
-        Assertions.assertEquals(3, result.migrationsExecuted,
-                "Migration phải áp đủ 3 migration (V1 + auth + jobs) trên schema rỗng");
+        // V1 + auth (F01) + jobs (F09) + rbac (F02) + user_plans (F02) + uploads (F11)
+        Assertions.assertEquals(6, result.migrationsExecuted,
+                "Migration phải áp đủ 6 migration trên schema rỗng");
 
         try (Connection conn = connect()) {
             List<String> tables = listTables(conn);
             for (String expected : List.of("videos", "topics", "sections",
                     "video_parts", "transcripts", "users", "refresh_tokens", "auth_tickets",
-                    "jobs")) {
+                    "jobs", "video_access", "plans", "uploads")) {
                 Assertions.assertTrue(tables.contains(expected),
                         "Thiếu bảng " + expected + " — danh sách thật: " + tables);
             }
@@ -98,8 +98,8 @@ class FlywayPostgresContainerTest {
     }
 
     @Test
-    @DisplayName("sha256_hash vẫn là UNIQUE trên Postgres thật")
-    void sha256HashStaysUnique() throws Exception {
+    @DisplayName("sha256_hash duy nhất theo từng chủ sở hữu (F02 FR-9)")
+    void sha256HashIsUniquePerOwner() throws Exception {
         Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .locations("classpath:db/migration")
@@ -107,8 +107,18 @@ class FlywayPostgresContainerTest {
                 .migrate();
 
         try (Connection conn = connect()) {
-            Assertions.assertTrue(insertTwiceBlocksDuplicate(conn),
-                    "Chèn hai video cùng sha256_hash phải bị chặn bởi ràng buộc UNIQUE");
+            long ownerA = insertOwner(conn, "owner-a@x.vn");
+            long ownerB = insertOwner(conn, "owner-b@x.vn");
+
+            // Hai người KHÁC nhau upload cùng một tệp: mỗi người phải có bản riêng.
+            // Trước F02 ràng buộc là UNIQUE(sha256_hash) toàn cục nên trường hợp
+            // này bị chặn — chính là lỗi FR-9 mô tả.
+            insertVideo(conn, ownerA, "deadbeef", "a.mp4");
+            insertVideo(conn, ownerB, "deadbeef", "b.mp4");
+
+            // Cùng một người upload lại đúng tệp đó: phải bị chặn.
+            Assertions.assertTrue(insertVideoBlocksDuplicate(conn, ownerA, "deadbeef"),
+                    "Hai video cùng owner và cùng sha256_hash phải bị chặn bởi UNIQUE(owner_id, sha256_hash)");
         }
     }
 
@@ -133,30 +143,50 @@ class FlywayPostgresContainerTest {
     }
 
     /**
-     * Chèn 2 dòng trùng sha256_hash.
+     * Chèn 2 dòng cùng (owner_id, sha256_hash).
      *
      * @return true nếu lần chèn thứ hai bị database chặn
      */
-    private static boolean insertTwiceBlocksDuplicate(Connection conn) throws Exception {
-        // Cột theo đúng V1__baseline.sql: file_name, file_size, sha256_hash, r2_key.
-        String sql = "INSERT INTO videos (file_name, file_size, sha256_hash, r2_key) "
-                + "VALUES (?, 1, ?, ?)";
+    private static boolean insertVideoBlocksDuplicate(Connection conn, long ownerId, String hash)
+            throws Exception {
+        String sql = "INSERT INTO videos (owner_id, file_name, file_size, sha256_hash, r2_key) "
+                + "VALUES (?, ?, 1, ?, ?)";
 
         try (var ps = conn.prepareStatement(sql)) {
-            ps.setString(1, "a.mp4");
-            ps.setString(2, "deadbeef");
-            ps.setString(3, "autocut/a.mp4");
-            ps.executeUpdate();
-        }
-
-        try (var ps = conn.prepareStatement(sql)) {
-            ps.setString(1, "b.mp4");
-            ps.setString(2, "deadbeef");
-            ps.setString(3, "autocut/b.mp4");
+            ps.setLong(1, ownerId);
+            ps.setString(2, "c.mp4");
+            ps.setString(3, hash);
+            ps.setString(4, "autocut/c.mp4");
             ps.executeUpdate();
             return false;
         } catch (java.sql.SQLException e) {
             return true;
+        }
+    }
+
+    /** Tạo một user không ghi role, để kiểm luôn DEFAULT 'INSTRUCTOR' của F02. */
+    private static long insertOwner(Connection conn, String email) throws Exception {
+        String sql = "INSERT INTO users (email, password_hash, full_name) VALUES (?, 'x', 'X')";
+        try (var ps = conn.prepareStatement(sql, java.sql.Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, email);
+            ps.executeUpdate();
+            try (var keys = ps.getGeneratedKeys()) {
+                keys.next();
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    private static void insertVideo(Connection conn, long ownerId, String hash, String fileName)
+            throws Exception {
+        String sql = "INSERT INTO videos (owner_id, file_name, file_size, sha256_hash, r2_key) "
+                + "VALUES (?, ?, 1, ?, ?)";
+        try (var ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, ownerId);
+            ps.setString(2, fileName);
+            ps.setString(3, hash);
+            ps.setString(4, "autocut/" + fileName);
+            ps.executeUpdate();
         }
     }
 }
