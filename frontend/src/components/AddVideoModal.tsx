@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { formatTime } from "@/lib/utils";
 import { uploadVideoFile, fetchBackendVideos, BackendVideoItem, API_BASE } from "@/lib/api";
+import { ChunkedUploader, validateVideoFile } from "@/lib/chunkedUpload";
 import { getLibraryVideos } from "@/lib/videoLibrary";
 import { saveVideoBlob } from "@/lib/videoStorage";
 import { resolveUploadedDuration } from "@/lib/uploadDuration";
@@ -101,8 +102,20 @@ export const AddVideoModal: React.FC<AddVideoModalProps> = ({
   const [selectedVideoId, setSelectedVideoId] = useState<number | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState<boolean>(false);
+  const [isUploadPaused, setIsUploadPaused] = useState<boolean>(false);
   const [uploadPercent, setUploadPercent] = useState<number>(0);
   const [uploadProgressMsg, setUploadProgressMsg] = useState<string>("");
+  const uploaderRef = React.useRef<ChunkedUploader | null>(null);
+
+  React.useEffect(() => {
+    if (!isUploading) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isUploading]);
   const [cloudVideos, setCloudVideos] = useState<BackendVideoItem[]>([]);
   const [localVideos, setLocalVideos] = useState<VideoLibraryItem[]>([]);
 
@@ -226,6 +239,12 @@ export const AddVideoModal: React.FC<AddVideoModalProps> = ({
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      const validationErr = validateVideoFile(file);
+      if (validationErr) {
+        setError(validationErr);
+        e.target.value = "";
+        return;
+      }
       setSelectedFile(file);
       setTitleInput(file.name.replace(/\.[^/.]+$/, ""));
       setError(null);
@@ -299,8 +318,46 @@ export const AddVideoModal: React.FC<AddVideoModalProps> = ({
       }
 
       setIsUploading(true);
-      setUploadPercent(10);
-      setUploadProgressMsg("Đang tải video & AI đang bóc băng phân tích (Whisper + Gemini)...");
+      setIsUploadPaused(false);
+      setUploadPercent(0);
+      setUploadProgressMsg("Đang chuẩn bị tải thẳng lên Cloudflare R2...");
+
+      try {
+        const uploader = new ChunkedUploader({
+          file: selectedFile,
+          onPause: () => setIsUploadPaused(true),
+          onProgress: ({ loaded, total, percent, speedBps, etaSec, resumedFromPercent }) => {
+            setUploadPercent(percent);
+            const loadedMb = (loaded / (1024 * 1024)).toFixed(1);
+            const totalMb = (total / (1024 * 1024)).toFixed(1);
+            const speedMb = (speedBps / (1024 * 1024)).toFixed(1);
+            const prefix =
+              resumedFromPercent !== undefined && percent <= resumedFromPercent + 1
+                ? `Tiếp tục tải lên từ ${resumedFromPercent}% · `
+                : "";
+            setUploadProgressMsg(
+              `${prefix}Đã tải ${loadedMb}/${totalMb} MB · ${speedMb} MB/s · còn ~${etaSec}s`
+            );
+          },
+        });
+        uploaderRef.current = uploader;
+        const completeInfo = await uploader.start();
+        uploaderRef.current = null;
+        setUploadPercent(100);
+        deliverVideo({
+          videoId: completeInfo.videoId,
+          url: URL.createObjectURL(selectedFile),
+          name: selectedFile.name,
+          duration: finalDurationSeconds,
+          isExternalUrl: false,
+          topicTitle: titleInput.trim() || selectedFile.name.replace(/\.[^/.]+$/, ""),
+          sectionName: "01_NoiDungChinh",
+        });
+        return;
+      } catch (chunkErr) {
+        uploaderRef.current = null;
+        console.warn("R2 Multipart chưa sẵn sàng hoặc bị gián đoạn, thử fallback upload:", chunkErr);
+      }
 
       const upStartTime = Date.now();
       const upTimer = setInterval(() => {
@@ -313,6 +370,7 @@ export const AddVideoModal: React.FC<AddVideoModalProps> = ({
       }, 250);
 
       try {
+        setUploadProgressMsg("Đang tải video & AI đang bóc băng phân tích (Whisper + Gemini)...");
         const uploadRes = await uploadVideoFile(selectedFile);
         if (uploadRes.source === "api" && uploadRes.data?.cloud_url) {
           clearInterval(upTimer);
@@ -350,6 +408,7 @@ export const AddVideoModal: React.FC<AddVideoModalProps> = ({
         clearInterval(upTimer);
         setUploadPercent(100);
         setIsUploading(false);
+        setIsUploadPaused(false);
       }
 
       // Fallback nếu backend offline hoặc gặp lỗi
@@ -720,6 +779,37 @@ export const AddVideoModal: React.FC<AddVideoModalProps> = ({
                   style={{ width: `${Math.min(100, Math.max(5, uploadPercent))}%` }}
                 />
               </div>
+              {uploaderRef.current && (
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isUploadPaused) {
+                        setIsUploadPaused(false);
+                        uploaderRef.current?.resume();
+                      } else {
+                        setIsUploadPaused(true);
+                        uploaderRef.current?.pause();
+                      }
+                    }}
+                    className="px-2 py-1 rounded bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-300 text-[11px] font-semibold cursor-pointer"
+                  >
+                    {isUploadPaused ? "Tiếp tục" : "Tạm dừng"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      uploaderRef.current?.cancel();
+                      uploaderRef.current = null;
+                      setIsUploading(false);
+                      setIsUploadPaused(false);
+                    }}
+                    className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Huỷ
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
