@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolveEnvKey } from "@/lib/groqEnv";
 import { checkRateLimit, clientIpFor } from "@/lib/rateLimit";
 import {
+  TIMELINE_ACTIONS_TOOL,
   buildChatSystemPrompt,
-  parseChatActionsResponse,
+  parseGroqChatMessage,
   shouldRequireConfirmation,
-  type ChatVideoContext,
+  type GroqAssistantMessage,
 } from "@/lib/chatActions";
 import {
   classifyChatError,
@@ -14,6 +15,12 @@ import {
   writeChatLog,
   type GroqUsageMetrics,
 } from "@/lib/chatLogger";
+import {
+  isValidJwtSecret,
+  sanitizeChatRequestBody,
+  verifyChatAuthToken,
+  type SanitizedChatMessage,
+} from "@/lib/chatSecurity";
 
 export const dynamic = "force-dynamic";
 
@@ -31,17 +38,6 @@ function rateLimitedResponse(retryAfterSeconds: number, headers: Record<string, 
   );
 }
 
-interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
-
-interface ChatRequestBody {
-  messages: ChatMessage[];
-  apiKey?: string;
-  videoContext?: ChatVideoContext;
-}
-
 function formatTokensSummary(metrics: GroqUsageMetrics): string {
   const parts = [
     `prompt:${metrics.promptTokens ?? "?"}`,
@@ -54,15 +50,18 @@ function formatTokensSummary(metrics: GroqUsageMetrics): string {
   return parts.join(",");
 }
 
-const NO_TOOL_CALL_REMINDER =
-  "\n\n[LƯU Ý KHẨN CẤP]: Hệ thống KHÔNG có bất kỳ tool/function native nào. TUYỆT ĐỐI không gọi tool. Hãy trả lời trực tiếp bằng văn bản tiếng Việt thuần và nếu cần thao tác timeline thì viết JSON trong block markdown ```autocut-actions.";
+const TOOL_RETRY_REMINDER =
+  "\n\n[LƯU Ý]: Chỉ được gọi đúng tool tên `timeline_actions` (đã đăng ký) với tham số JSON hợp lệ, hoặc trả lời trực tiếp bằng tiếng Việt ngắn gọn (không viết JSON vào văn bản).";
+
+const GROQ_FETCH_TIMEOUT_MS = 25_000;
 
 async function callGroqChat(
   groqKey: string,
   groqModel: string,
   systemPrompt: string,
-  recentMessages: ChatMessage[],
-  temperature: number
+  recentMessages: SanitizedChatMessage[],
+  temperature: number,
+  enableTools: boolean
 ): Promise<Response> {
   const isGptOss = groqModel.toLowerCase().includes("gpt-oss");
   const requestPayload: Record<string, unknown> = {
@@ -73,10 +72,9 @@ async function callGroqChat(
     ],
     temperature,
     max_tokens: isGptOss ? 2048 : 1024,
+    ...(isGptOss ? { reasoning_effort: "low" } : {}),
+    ...(enableTools ? { tools: [TIMELINE_ACTIONS_TOOL], tool_choice: "auto" } : {}),
   };
-  if (isGptOss) {
-    requestPayload.reasoning_effort = "low";
-  }
 
   return fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -85,6 +83,7 @@ async function callGroqChat(
       "Content-Type": "application/json",
     },
     body: JSON.stringify(requestPayload),
+    signal: AbortSignal.timeout(GROQ_FETCH_TIMEOUT_MS),
   });
 }
 
@@ -98,25 +97,56 @@ export async function POST(req: NextRequest) {
     const clientIp = clientIpFor(req);
     const limit = checkRateLimit({ group: "chat", ip: clientIp });
     if (!limit.allowed) {
+      writeChatLog(
+        "WARN",
+        `CHAT-RATE_LIMIT_LOCAL #${reqId}`,
+        `ip=${sanitizeLogText(clientIp, 64)} retry_after=${limit.retryAfterSeconds}s`
+      );
       return rateLimitedResponse(limit.retryAfterSeconds, limit.headers);
     }
 
-    const body = (await req.json()) as ChatRequestBody;
-    const { messages, apiKey: customKey, videoContext } = body;
+    // F06 mở cho khách chưa đăng nhập; nếu có gửi Authorization header thì xác thực JWT
+    // để chặn token giả mạo và cho phép apiFetch tự làm mới token khi hết hạn.
+    let actorLabel = `guest:${sanitizeLogText(clientIp, 48)}`;
+    const authHeader = req.headers.get("authorization");
+    if (authHeader && authHeader.trim().length > 0) {
+      const jwtSecret = resolveEnvKey(["JWT_SECRET"]);
+      if (isValidJwtSecret(jwtSecret)) {
+        const auth = verifyChatAuthToken(authHeader, jwtSecret);
+        if (!auth.ok) {
+          writeChatLog(
+            "WARN",
+            `CHAT-UNAUTHORIZED #${reqId}`,
+            `code=${auth.code} ip=${sanitizeLogText(clientIp, 64)}`
+          );
+          return NextResponse.json(
+            { error: "Vui lòng đăng nhập lại để tiếp tục sử dụng Trợ lý AI." },
+            { status: 401 }
+          );
+        }
+        actorLabel = `user:${auth.userId}`;
+      }
+    }
 
-    if (!messages || messages.length === 0) {
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
       return NextResponse.json(
-        { error: "Tin nhắn không được để trống" },
+        { error: "Dữ liệu JSON không hợp lệ." },
         { status: 400 }
       );
     }
 
-    const rawRecent = messages.slice(-6);
-    const recentMessages = rawRecent.map((m, idx) => {
-      const isLast = idx === rawRecent.length - 1;
-      if (isLast || m.content.length <= 380) return m;
-      return { ...m, content: `${m.content.slice(0, 377)}...` };
-    });
+    const sanitized = sanitizeChatRequestBody(rawBody);
+    if (!sanitized.ok) {
+      return NextResponse.json(
+        { error: sanitized.error },
+        { status: 400 }
+      );
+    }
+
+    const { messages: recentMessages, apiKey: customKey, videoContext } = sanitized;
     const latestUserQuery =
       [...recentMessages].reverse().find((m) => m.role === "user")?.content || "";
     const systemPrompt = buildChatSystemPrompt(videoContext, latestUserQuery);
@@ -124,15 +154,15 @@ export async function POST(req: NextRequest) {
     writeChatLog(
       "INFO",
       `CHAT-REQ #${reqId}`,
-      `video="${sanitizeLogText(videoContext?.videoTitle || "unknown", 60)}" segments=${
+      `actor=${actorLabel} video="${sanitizeLogText(videoContext?.videoTitle || "unknown", 60)}" segments=${
         videoContext?.segments?.length || 0
       } transcript=${videoContext?.transcript?.length || 0} history=${
         recentMessages.length
       } query="${sanitizeLogText(latestUserQuery, 100)}"`
     );
 
-    const groqKey =
-      customKey || resolveEnvKey(["GROQ_API_KEY", "WHISPER_API_KEY"]);
+    const envKey = resolveEnvKey(["GROQ_API_KEY", "WHISPER_API_KEY"]);
+    const groqKey = envKey || customKey;
 
     if (!groqKey) {
       writeChatLog(
@@ -160,7 +190,14 @@ export async function POST(req: NextRequest) {
       const attemptStartMs = Date.now();
 
       try {
-        let resp = await callGroqChat(groqKey, groqModel, systemPrompt, recentMessages, 0.4);
+        let resp = await callGroqChat(
+          groqKey,
+          groqModel,
+          systemPrompt,
+          recentMessages,
+          0.3,
+          true
+        );
         let attemptLatencyMs = Date.now() - attemptStartMs;
 
         if (!resp.ok) {
@@ -171,7 +208,7 @@ export async function POST(req: NextRequest) {
             writeChatLog(
               "WARN",
               `CHAT-TOOL_USE_FAILED #${reqId}`,
-              `model=${groqModel} http=${resp.status} latency=${attemptLatencyMs}ms retrying_plain_text=true detail="${sanitizeLogText(
+              `model=${groqModel} http=${resp.status} latency=${attemptLatencyMs}ms retrying_tool_schema=true detail="${sanitizeLogText(
                 errorBody,
                 140
               )}"`
@@ -180,9 +217,10 @@ export async function POST(req: NextRequest) {
             resp = await callGroqChat(
               groqKey,
               groqModel,
-              `${systemPrompt}${NO_TOOL_CALL_REMINDER}`,
+              `${systemPrompt}${TOOL_RETRY_REMINDER}`,
               recentMessages,
-              0.2
+              0.2,
+              true
             );
             attemptLatencyMs = Date.now() - retryStartMs;
             if (!resp.ok) {
@@ -207,9 +245,14 @@ export async function POST(req: NextRequest) {
 
         const data = await resp.json();
         const metrics = extractGroqUsageMetrics(data, resp.headers);
-        const reply = data.choices?.[0]?.message?.content?.trim();
+        const assistantMsg = (data.choices?.[0]?.message || null) as GroqAssistantMessage | null;
+        const toolCallCount = Array.isArray(assistantMsg?.tool_calls)
+          ? assistantMsg.tool_calls.length
+          : 0;
+        const hasTextContent =
+          typeof assistantMsg?.content === "string" && assistantMsg.content.trim().length > 0;
 
-        if (!reply) {
+        if (!hasTextContent && toolCallCount === 0) {
           failedAttempts.push(`${groqModel}:EMPTY_CONTENT(${metrics.finishReason})`);
           writeChatLog(
             "WARN",
@@ -221,9 +264,31 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
-        const parsed = parseChatActionsResponse(reply, videoContext?.segments || [], {
+        const parsed = parseGroqChatMessage(assistantMsg, videoContext?.segments || [], {
           totalDuration: videoContext?.totalDuration,
+          joinedVideos: videoContext?.joinedVideos,
+          userQuery: latestUserQuery,
         });
+
+        const hasMalformedActionPayload =
+          parsed.hasMalformedToolCall ||
+          (parsed.hasUnclosedActionBlock &&
+            parsed.actions.length === 0 &&
+            parsed.seekActions.length === 0 &&
+            parsed.rejectedReasons.length === 0);
+
+        if (hasMalformedActionPayload) {
+          failedAttempts.push(`${groqModel}:MALFORMED_TOOL_CALL(${metrics.finishReason})`);
+          writeChatLog(
+            "WARN",
+            `CHAT-MALFORMED_TOOL_CALL #${reqId}`,
+            `model=${groqModel} finish=${metrics.finishReason} tool_calls=${toolCallCount} malformed_tool=${parsed.hasMalformedToolCall} unclosed_action=${parsed.hasUnclosedActionBlock} latency=${attemptLatencyMs}ms tokens=${formatTokensSummary(
+              metrics
+            )} fallback_next=${hasNext}`
+          );
+          continue;
+        }
+
         const requiresConfirmation = shouldRequireConfirmation(
           parsed.actions,
           latestUserQuery,
@@ -253,7 +318,7 @@ export async function POST(req: NextRequest) {
           `CHAT-DONE #${reqId}`,
           `status=${isTruncated ? "TRUNCATED" : "OK"} model=${groqModel} fallback=${
             i > 0
-          } finish=${metrics.finishReason} latency=${totalLatencyMs}ms tokens=${formatTokensSummary(
+          } tool_calls=${toolCallCount} finish=${metrics.finishReason} latency=${totalLatencyMs}ms tokens=${formatTokensSummary(
             metrics
           )} rem_req=${metrics.remainingRequests ?? "?"} rem_tok=${
             metrics.remainingTokens ?? "?"
@@ -262,8 +327,12 @@ export async function POST(req: NextRequest) {
           } rejected=${parsed.rejectedReasons.length}${rejectedSuffix}`
         );
 
+        const safeReply =
+          parsed.cleanReply ||
+          "Mình đã phân tích yêu cầu của bạn nhưng chưa có thao tác hợp lệ để áp dụng. Bạn thử nêu rõ phân đoạn hoặc mốc thời gian cụ thể hơn nhé!";
+
         return NextResponse.json({
-          reply: parsed.cleanReply || reply,
+          reply: safeReply,
           actions: parsed.actions,
           requiresConfirmation,
           seekActions: parsed.seekActions,

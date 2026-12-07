@@ -3,7 +3,9 @@ package com.autocut;
 import com.autocut.controller.VideoController;
 import com.autocut.dto.Models.SegmentsDTO;
 import com.autocut.dto.Models.TranscriptDTO;
+import com.autocut.entity.UserEntity;
 import com.autocut.entity.VideoEntity;
+import com.autocut.repository.UserRepository;
 import com.autocut.repository.VideoRepository;
 import com.autocut.service.CacheService;
 import com.autocut.service.ConfigService;
@@ -43,6 +45,12 @@ public class DeepSystemVerificationTest {
 
     @Autowired
     private DataSource dataSource;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private com.autocut.auth.AccessService accessService;
 
     @Test
     @DisplayName("1. Kiểm tra cấu hình config.yaml và .env nạp đầy đủ")
@@ -102,9 +110,10 @@ public class DeepSystemVerificationTest {
 
     @Test
     @DisplayName("4. Kiểm tra Cache HIT / MISS chặt chẽ")
+    @org.springframework.transaction.annotation.Transactional
     void testCacheLookup() throws Exception {
         // Cache MISS với hash lạ
-        ResponseEntity<?> missResp = videoController.checkCache("non_existent_hash_1234567890");
+        ResponseEntity<?> missResp = videoController.checkCache(new com.autocut.auth.AuthPrincipal(7101L, "u@t.local", "INSTRUCTOR", false, "j1"), "non_existent_hash_1234567890");
         Assertions.assertEquals(200, missResp.getStatusCode().value());
         Map<?, ?> missBody = (Map<?, ?>) missResp.getBody();
         Assertions.assertNotNull(missBody);
@@ -116,7 +125,31 @@ public class DeepSystemVerificationTest {
         TranscriptDTO dummyDto = new TranscriptDTO("test.mp4", 100.0, java.util.List.of());
         cacheService.saveTranscriptCache(dummyHash, dummyDto);
 
-        ResponseEntity<?> hitResp = videoController.checkCache(dummyHash);
+        // F02 AC-9: /cache/{hash} chỉ trả HIT cho video người gọi xem được, nên
+        // phải có một video thật mang hash này thuộc người gọi.
+        UserEntity owner = new UserEntity();
+        owner.setEmail("cache_probe_" + UUID.randomUUID() + "@test.local");
+        owner.setPasswordHash("x");
+        owner.setRole("INSTRUCTOR");
+        owner = userRepository.save(owner);
+
+        VideoEntity probe = new VideoEntity();
+        probe.setOwnerId(owner.getId());
+        probe.setFileName("cache_probe.mp4");
+        probe.setR2Key("probe/" + dummyHash + ".mp4");
+        probe.setSha256Hash(dummyHash);
+        probe.setStatus("DONE");
+        probe.setFileSize(0L);
+        probe = videoRepository.save(probe);
+        long probeOwnerId = owner.getId();
+
+        // F02 FR-3: quyền xem đến từ bảng video_access, không phải cột owner_id.
+        // Video vừa tạo phải được cấp OWNER thì visibleOnly mới thấy.
+        accessService.grantOwner(probe.getId(), probeOwnerId);
+
+        ResponseEntity<?> hitResp = videoController.checkCache(
+                new com.autocut.auth.AuthPrincipal(probeOwnerId, owner.getEmail(), "INSTRUCTOR", false, "j1"),
+                dummyHash);
         Assertions.assertEquals(200, hitResp.getStatusCode().value());
         Map<?, ?> hitBody = (Map<?, ?>) hitResp.getBody();
         Assertions.assertNotNull(hitBody);
@@ -127,13 +160,15 @@ public class DeepSystemVerificationTest {
         // Dọn dẹp cache test
         Path cacheFile = Paths.get("cache", dummyHash + "_transcript.json");
         Files.deleteIfExists(cacheFile);
+        // Bản ghi DB do test tạo ra được rollback nhờ @Transactional ở trên —
+        // không để lại video/user mồ côi làm hỏng test chạy sau.
     }
 
     @Test
     @DisplayName("5. Kiểm tra API Upload từ chối file rỗng (Edge case)")
     void testUploadEmptyFile() {
         MockMultipartFile emptyFile = new MockMultipartFile("file", "empty.mp4", "video/mp4", new byte[0]);
-        ResponseEntity<?> resp = videoController.uploadSampleVideo(emptyFile);
+        ResponseEntity<?> resp = videoController.uploadSampleVideo(null, emptyFile);
         Assertions.assertEquals(400, resp.getStatusCode().value());
         Map<?, ?> body = (Map<?, ?>) resp.getBody();
         Assertions.assertNotNull(body);
@@ -174,25 +209,47 @@ public class DeepSystemVerificationTest {
     }
 
     @Test
-    @DisplayName("7. Kiểm tra ràng buộc UNIQUE sha256_hash trên Neon Postgres")
+    @DisplayName("7. Ràng buộc sha256_hash: duy nhất theo từng chủ sở hữu (F02 FR-9)")
     void testDuplicateSha256Constraint() {
         String uniqueHash = "unique_hash_" + System.currentTimeMillis();
 
+        // F02 FR-9 đổi ràng buộc từ UNIQUE(sha256_hash) toàn cục thành
+        // UNIQUE(owner_id, sha256_hash): hai NGƯỜI KHÁC NHAU upload cùng một tệp
+        // phải có bản riêng. Chỉ trùng khi CÙNG người mới bị chặn.
+        // Phải tạo user thật vì videos.owner_id có FK tới users.id.
+        UserEntity u1 = userRepository.saveAndFlush(
+                new UserEntity("f02_a@x.vn", "h", "A", "INSTRUCTOR"));
+        UserEntity u2 = userRepository.saveAndFlush(
+                new UserEntity("f02_b@x.vn", "h", "B", "INSTRUCTOR"));
+
         VideoEntity v1 = new VideoEntity("v1.mp4", uniqueHash, "UPLOADED", 1000L);
+        v1.setOwnerId(u1.getId());
         v1.setCloudUrl("http://url1");
         v1.setR2Key("k1");
         videoRepository.saveAndFlush(v1);
 
+        // Người khác cùng tệp: phải LƯU ĐƯỢC.
         VideoEntity v2 = new VideoEntity("v2.mp4", uniqueHash, "UPLOADED", 2000L);
+        v2.setOwnerId(u2.getId());
         v2.setCloudUrl("http://url2");
         v2.setR2Key("k2");
+        videoRepository.saveAndFlush(v2);
 
-        Assertions.assertThrows(DataIntegrityViolationException.class, () -> {
-            videoRepository.saveAndFlush(v2);
-        }, "Database phải ném lỗi khi lưu trùng sha256_hash!");
+        // Cùng người, cùng tệp: phải bị chặn.
+        VideoEntity v3 = new VideoEntity("v3.mp4", uniqueHash, "UPLOADED", 3000L);
+        v3.setOwnerId(u1.getId());
+        v3.setCloudUrl("http://url3");
+        v3.setR2Key("k3");
+
+        Assertions.assertThrows(DataIntegrityViolationException.class,
+                () -> videoRepository.saveAndFlush(v3),
+                "Cùng owner và cùng sha256_hash phải bị chặn bởi UNIQUE(owner_id, sha256_hash)");
 
         // Dọn dẹp
         videoRepository.delete(v1);
+        videoRepository.delete(v2);
+        userRepository.delete(u1);
+        userRepository.delete(u2);
     }
 
     @Test

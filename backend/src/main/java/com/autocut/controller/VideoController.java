@@ -116,6 +116,10 @@ public class VideoController {
     private final com.autocut.video.VideoConcat videoConcat;
     private final SegmentPersistenceService segmentPersistenceService;
     private final WaveformGenerator waveformGenerator;
+
+    /** F02 — null trong test cũ, luôn có trong production. Xem {@link #setAccessService}. */
+    private com.autocut.auth.AccessService accessService;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ExecutorService exportExecutor = Executors.newFixedThreadPool(4);
     private final Map<String, Map<String, Object>> exportJobs = new ConcurrentHashMap<>();
@@ -181,6 +185,23 @@ public class VideoController {
         this.waveformGenerator = waveformGenerator != null ? waveformGenerator : new WaveformGenerator();
     }
 
+    /**
+     * F02 — chỗ kiểm quyền duy nhất.
+     *
+     * <p>Dùng setter injection thay vì thêm tham số vào constructor: controller này
+     * có 7 constructor overload cho test, thêm một tham số là phải sửa cả 7 và mọi
+     * test đang gọi chúng.
+     *
+     * <p><b>Không được để {@code required = false}.</b> Nếu Spring không inject được
+     * thì app vẫn chạy nhưng KHÔNG kiểm quyền gì cả — mọi video của mọi người lộ
+     * hết, và không có lỗi nào báo. Thà app không khởi động được còn hơn. Đây là
+     * fail-fast giống {@code CorsSettings} ở F05.
+     */
+    @Autowired
+    public void setAccessService(com.autocut.auth.AccessService accessService) {
+        this.accessService = accessService;
+    }
+
 
 
     /**
@@ -203,7 +224,10 @@ public class VideoController {
 
     @PostMapping("/upload-sample")
 
-    public ResponseEntity<Map<String, Object>> uploadSampleVideo(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<Map<String, Object>> uploadSampleVideo(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @RequestParam("file") MultipartFile file) {
 
         if (file.isEmpty()) {
 
@@ -283,12 +307,25 @@ public class VideoController {
             videoEntity.setR2Key(r2Key);
             videoEntity.setCloudUrl(publicUrl);
             videoEntity.setStatus("UPLOADED");
+            // F02 FR-3: gán chủ khi upload. Không gán thì video này rơi vào nhóm mồ
+            // côi và lần khởi động sau bị gán cho ADMIN — người upload mất quyền.
+            boolean isNewVideo = videoEntity.getId() == null;
+            if (isNewVideo && principal != null && principal.userId() != null) {
+                videoEntity.setOwnerId(principal.userId());
+            }
             // F10 FR-8b tính hạn mức theo phút xử lý từ cột này. Bỏ trống thì quota
             // luôn ra 0 phút, và F46 phải COALESCE(duration,0) cho mọi video.
             if (realDuration > 0) {
                 videoEntity.setDuration(realDuration);
             }
             videoRepository.save(videoEntity);
+
+            // F02 FR-3: tạo dòng OWNER cho video MỚI. AccessService đọc bảng
+            // video_access chứ không đọc owner_id, nên thiếu dòng này thì người
+            // upload không mở được video của chính mình.
+            if (isNewVideo && videoEntity.getId() != null && videoEntity.getOwnerId() != null) {
+                accessService.grantOwner(videoEntity.getId(), videoEntity.getOwnerId());
+            }
 
             // BƯỚC: Khởi tạo file transcript ban đầu (Hướng 1: Tách rời upload khỏi quá trình bóc băng AI đồng bộ)
             String transcriptFile = generateTranscriptForUploadedVideo(safeFilename, hash, realDuration);
@@ -360,10 +397,15 @@ public class VideoController {
      * SV4 gọi API này để lấy link video stream R2 và metadata.
      */
     @GetMapping("/list")
-    public ResponseEntity<List<VideoEntity>> listVideos() {
+    public ResponseEntity<List<VideoEntity>> listVideos(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal) {
         List<VideoEntity> list = videoRepository.findAll().stream()
                 .filter(v -> v.getFileName() == null || !v.getFileName().startsWith("temp_test"))
                 .toList();
+        // F02 FR-4: chỉ trả video người này xem được. ADMIN thấy tất cả.
+        // Không lọc thì bất kỳ ai gọi /list cũng thấy toàn bộ video của mọi người.
+        list = accessService.visibleOnly(principal, list);
         return ResponseEntity.ok(list);
     }
 
@@ -371,7 +413,13 @@ public class VideoController {
      * Lấy thông tin 1 video cụ thể theo ID hoặc lấy video mới nhất (P18).
      */
     @GetMapping("/{id}")
-    public ResponseEntity<?> getVideoById(@PathVariable Long id) {
+    public ResponseEntity<?> getVideoById(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable Long id) {
+        // F02 FR-5: không có quyền VIEW thì 404, không phải 403 — trả 403 sẽ cho
+        // người lạ biết id này có thật.
+        accessService.require(principal, id, com.autocut.auth.Permission.VIEW);
         return videoRepository.findById(id)
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
@@ -381,10 +429,15 @@ public class VideoController {
      * Lấy video mới nhất để SV4 mở lên xem ngay không cần truyền ID.
      */
     @GetMapping("/latest")
-    public ResponseEntity<?> getLatestVideo() {
+    public ResponseEntity<?> getLatestVideo(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal) {
         List<VideoEntity> list = videoRepository.findAll().stream()
                 .filter(v -> v.getFileName() == null || !v.getFileName().startsWith("temp_test"))
                 .toList();
+        // Phải lọc TRƯỚC khi lấy phần tử cuối, nếu không sẽ trả video của người
+        // khác chỉ vì nó mới nhất.
+        list = accessService.visibleOnly(principal, list);
         if (list.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
@@ -539,7 +592,10 @@ public class VideoController {
 
     @GetMapping("/stream/{hash}")
 
-    public ResponseEntity<?> streamVideo(@PathVariable String hash,
+    public ResponseEntity<?> streamVideo(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable String hash,
                                          @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader,
                                          jakarta.servlet.http.HttpServletResponse response) {
 
@@ -552,6 +608,19 @@ public class VideoController {
         }
 
         String lowerHash = hash.toLowerCase(Locale.ROOT);
+
+        // F02 AC-9 / FR-5: hash là dữ liệu dò được (nó là SHA-256 của tệp, ai có
+        // tệp là có hash). Trước đây endpoint này quét thẳng thư mục uploads/ nên
+        // biết hash của người khác là tải được video của họ. Giờ phải tra DB và
+        // chỉ cho qua khi người gọi có quyền VIEW trên một video mang hash đó.
+        // Không tìm thấy thì 404 — không phải 403, để không xác nhận hash có thật.
+        java.util.List<VideoEntity> byHash = videoRepository
+                .findAllBySha256Hash(lowerHash);
+        if (byHash.isEmpty() || accessService.visibleOnly(principal, byHash).isEmpty()) {
+            log.warn("Từ chối stream: hash không thuộc video người gọi xem được, ip={}",
+                    currentRequestIp());
+            return ResponseEntity.notFound().build();
+        }
         for (Path uploadDir : List.of(rootFor("uploads"), Paths.get("uploads"), resolveProjectRoot().resolve("uploads"))) {
 
             if (Files.exists(uploadDir)) {
@@ -678,7 +747,24 @@ public class VideoController {
 
     @GetMapping("/cache/{hash}")
 
-    public ResponseEntity<?> checkCache(@PathVariable String hash) {
+    public ResponseEntity<?> checkCache(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable String hash) {
+
+        // F02 AC-9: "B gọi GET /cache/{hash} với hash chỉ A có -> nhận false".
+        // Trước đây endpoint trả nguyên transcript trong cache, mà cache dùng
+        // chung theo hash — nên ai đoán được hash là đọc được bản bóc băng của
+        // người khác. Giờ chỉ trả cờ có/không, và chỉ khi người gọi thật sự có
+        // một video mang hash đó.
+        java.util.List<VideoEntity> byHash = videoRepository.findAllBySha256Hash(
+                hash == null ? "" : hash.toLowerCase(Locale.ROOT));
+        if (byHash.isEmpty() || accessService.visibleOnly(principal, byHash).isEmpty()) {
+            return ResponseEntity.ok(Map.of(
+                    "status", "MISS",
+                    "cached", false
+            ));
+        }
 
         Optional<TranscriptDTO> cached = cacheService.getCachedTranscript(hash);
 
@@ -736,7 +822,10 @@ public class VideoController {
 
     @PostMapping("/analyze")
 
-    public ResponseEntity<?> analyzeVideo(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<?> analyzeVideo(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @RequestBody Map<String, Object> request) {
 
         String videoName = (String) request.getOrDefault("videoName", "video.mp4");
 
@@ -767,7 +856,10 @@ public class VideoController {
         if (hash.isBlank() && videoRepository != null) {
             try {
                 String vNameLow = videoName.toLowerCase();
-                for (VideoEntity entity : videoRepository.findAll()) {
+                // F02 FR-5: chỉ dò trong các video người gọi xem được. Trước đây
+                // duyệt findAll() nên đoán tên tệp là mượn được hash của người khác,
+                // rồi dùng hash đó cho /analyze, /cache, /stream.
+                for (VideoEntity entity : accessService.visibleOnly(principal, videoRepository.findAll())) {
                     if (entity.getSha256Hash() == null || entity.getSha256Hash().isBlank()) continue;
                     String eFile = entity.getFileName() != null ? entity.getFileName().toLowerCase() : "";
                     String eCloud = entity.getCloudUrl() != null ? entity.getCloudUrl() : "";
@@ -1198,8 +1290,14 @@ public class VideoController {
      * Đồng bộ metadata project.json lên Cloudflare R2: autocut/users/{user}/{lesson}/project.json
      */
     @PostMapping("/save")
-    public ResponseEntity<?> saveProject(@RequestBody Map<String, Object> payload) {
-        String rawUser = String.valueOf(payload.getOrDefault("user", "admin"));
+    public ResponseEntity<?> saveProject(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @RequestBody Map<String, Object> payload) {
+        // F02 FR-7: thư mục output phải theo user trong JWT. Trước đây lấy
+        // payload["user"], nên gửi {"user":"A"} là ghi đè dự án của A — vừa rò
+        // dữ liệu vừa phá dữ liệu người khác. Body giờ bị bỏ qua hoàn toàn.
+        String rawUser = ownerFolderKey(principal);
         String rawLesson = String.valueOf(payload.getOrDefault("lesson", "BaiGiang"));
 
         String safeUser = rawUser.replaceAll("[^a-zA-Z0-9._-]", "_");
@@ -1236,6 +1334,9 @@ public class VideoController {
             // 2. Ghi file project.json
             Path projectFile = userDir.resolve("project.json");
             Map<String, Object> projectMeta = new HashMap<>(payload);
+            // F02 FR-7: ghi đè "user" bằng khoá từ JWT. Payload có thể mang
+            // "user" của người khác; chép nguyên vào file là làm sai lạc hồ sơ.
+            projectMeta.put("user", safeUser);
             long nowMs = System.currentTimeMillis();
             projectMeta.put("savedAt", nowMs);
             projectMeta.put("savedDate", java.time.Instant.now().toString());
@@ -1306,10 +1407,15 @@ public class VideoController {
      * API Lấy cấu trúc phân đoạn từ Database Neon Postgres theo Video ID (Thẻ 3.4).
      */
     @GetMapping("/{id}/segments")
-    public ResponseEntity<?> getSegmentsFromDatabase(@PathVariable("id") Long id) {
+    public ResponseEntity<?> getSegmentsFromDatabase(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id) {
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }
+        // Đọc phân đoạn là xem nội dung video — cần VIEW (F02 FR-1).
+        accessService.require(principal, id, com.autocut.auth.Permission.VIEW);
         SegmentsDTO segments = segmentPersistenceService.getSegmentsFromDatabase(id);
         if (segments == null) {
             return ResponseEntity.notFound().build();
@@ -1321,10 +1427,15 @@ public class VideoController {
      * API Lưu trực tiếp cấu trúc phân đoạn vào Database Neon Postgres theo Video ID (Thẻ 3.4).
      */
     @PostMapping("/{id}/segments")
-    public ResponseEntity<?> saveSegmentsToDatabase(@PathVariable("id") Long id, @RequestBody List<Segment> segments) {
+    public ResponseEntity<?> saveSegmentsToDatabase(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id, @RequestBody List<Segment> segments) {
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }
+        // Sửa phân đoạn là EDIT: REVIEWER xem được nhưng không sửa (F02 FR-2).
+        accessService.require(principal, id, com.autocut.auth.Permission.EDIT);
         int count = segmentPersistenceService.saveSegmentsToDatabase(id, segments);
         return ResponseEntity.ok(Map.of(
             "status", "SUCCESS",
@@ -1338,10 +1449,15 @@ public class VideoController {
      * API xóa một phân đoạn (segment) khỏi video trong cơ sở dữ liệu (Thẻ 3.4).
      */
     @DeleteMapping("/{id}/segments/{segmentId}")
-    public ResponseEntity<?> deleteSegmentFromDatabase(@PathVariable("id") Long id, @PathVariable("segmentId") String segmentId) {
+    public ResponseEntity<?> deleteSegmentFromDatabase(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id, @PathVariable("segmentId") String segmentId) {
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }
+        // Xoá là sửa nội dung — cần EDIT, không phải chỉ VIEW.
+        accessService.require(principal, id, com.autocut.auth.Permission.EDIT);
         boolean deleted = segmentPersistenceService.deleteSegment(id, segmentId);
         SegmentsDTO updated = segmentPersistenceService.getSegmentsFromDatabase(id);
         return ResponseEntity.ok(Map.of(
@@ -1356,7 +1472,14 @@ public class VideoController {
      * API Lấy toàn bộ dữ liệu dự án (segments + transcript) từ Database Neon Postgres (Thẻ 3.4).
      */
     @GetMapping("/{id}/db-project")
-    public ResponseEntity<?> getDbProject(@PathVariable("id") Long id) {
+    public ResponseEntity<?> getDbProject(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id) {
+        // F02: route này trả cả segments lẫn transcript của video, phải kiểm quyền
+        // TRƯỚC khi đọc DB. Thiếu dòng này thì chỉ cần đoán id là đọc được dữ liệu
+        // của người khác mà không cần đăng nhập (đã tái hiện: guest gọi -> 200).
+        accessService.require(principal, id, com.autocut.auth.Permission.VIEW);
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }
@@ -1377,7 +1500,13 @@ public class VideoController {
      * API Lấy dữ liệu transcript từ bảng transcripts của Database Neon Postgres (Thẻ 3.4).
      */
     @GetMapping("/{id}/transcripts")
-    public ResponseEntity<?> getTranscriptFromDatabase(@PathVariable("id") Long id) {
+    public ResponseEntity<?> getTranscriptFromDatabase(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @PathVariable("id") Long id) {
+        // F02: cùng lý do với /{id}/db-project — không kiểm quyền thì transcript
+        // của video người khác đọc được bằng cách đoán id.
+        accessService.require(principal, id, com.autocut.auth.Permission.VIEW);
         if (segmentPersistenceService == null) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Database service chưa kích hoạt"));
         }
@@ -1394,12 +1523,14 @@ public class VideoController {
      */
     @GetMapping({"/project", "/load"})
     public ResponseEntity<?> loadProject(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
             @RequestParam(value = "lesson", required = false) String rawLesson,
-            @RequestParam(value = "user", defaultValue = "admin") String rawUser,
             @RequestParam(value = "video", required = false) String rawVideo) {
 
-        String safeUser = rawUser != null ? rawUser.replaceAll("[^a-zA-Z0-9._-]", "_") : "admin";
-        if (safeUser.isBlank()) safeUser = "admin";
+        // F02 FR-7: chỉ nạp được dự án của chính mình. Bỏ tham số ?user= vì
+        // trước đây truyền ?user=<id người khác> là đọc được dự án của họ.
+        String safeUser = ownerFolderKey(principal);
 
         List<String> lessonCandidates = new ArrayList<>();
         if (rawLesson != null && !rawLesson.isBlank()) {
@@ -1498,9 +1629,13 @@ public class VideoController {
      */
     @GetMapping("/peaks")
     public ResponseEntity<?> getPeaks(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
             @RequestParam(value = "lesson", defaultValue = "BaiGiang") String rawLesson,
-            @RequestParam(value = "user", defaultValue = "admin") String rawUser,
             @RequestParam(value = "video", required = false) String rawVideo) {
+
+        // F02 FR-7: đọc peaks trong thư mục của chính người gọi, không theo ?user=.
+        String rawUser = ownerFolderKey(principal);
 
         // F20: lesson là tiêu đề bài học thật (tiếng Việt, khoảng trắng, ngoặc),
         // nên phải dùng isSafeSegment — isSafeSlug chỉ cho ASCII nên trả 400 nhầm.
@@ -1511,7 +1646,12 @@ public class VideoController {
                     "status", "BAD_REQUEST",
                     "error", "Tên bài học không hợp lệ"));
         }
-        if (rawUser == null || !SafePaths.isSafeSlug(rawUser)) {
+        // F20: user có thể là email ("toan.nguyen@autocut.ai") khi client chưa có id,
+        // nên phải dùng isSafeSegment — isSafeSlug cấm '@' nên trả 400 nhầm trong khi
+        // saveProject vẫn ghi được thư mục đó (nó lọc '@' thành '_'). Kết quả cũ là
+        // sóng âm luôn rơi về bản giả vì getPeaks không đọc nổi file vừa ghi.
+        // isSafeSegment vẫn cấm '/' và '\' nên không thoát thư mục được.
+        if (rawUser == null || !SafePaths.isSafeSegment(rawUser)) {
             log.warn("Chặn getPeaks: user không hợp lệ ('{}')", rawUser);
             return ResponseEntity.badRequest().body(Map.of(
                     "status", "BAD_REQUEST",
@@ -1581,29 +1721,57 @@ public class VideoController {
     }
 
     /**
+     * F02 FR-7: đường gọi tường minh có principal — endpoint HTTP và test dùng
+     * đường này để khoá thư mục output luôn lấy từ JWT.
+     */
+    public ResponseEntity<?> renderSegments(com.autocut.auth.AuthPrincipal principal, SegmentsDTO segments) {
+        if (segments == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Payload segments null"));
+        }
+        Map<String, Object> map = objectMapper.convertValue(segments, Map.class);
+        return renderSegments(principal, map, false);
+    }
+
+    /**
      * Tiếp nhận segments đã duyệt từ Frontend gửi sang để thực hiện cắt video vật lý bằng FFmpeg (B10).
      */
     public ResponseEntity<?> renderSegments(Map<String, Object> payload) {
-        return renderSegments(payload, false);
+        // Đường gọi nội bộ (test, hoặc code cũ) không có tham số principal nên
+        // đọc từ SecurityContext. Ở luồng HTTP thật, endpoint bên dưới luôn
+        // truyền principal tường minh — đường này để giữ tương thích.
+        com.autocut.auth.AuthPrincipal fromContext = null;
+        var authentication = org.springframework.security.core.context.SecurityContextHolder
+                .getContext().getAuthentication();
+        if (authentication != null && authentication.getPrincipal()
+                instanceof com.autocut.auth.AuthPrincipal p) {
+            fromContext = p;
+        }
+        return renderSegments(fromContext, payload, false);
     }
 
     @PostMapping("/render")
     public ResponseEntity<?> renderSegments(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
             @RequestBody Map<String, Object> payload,
             @RequestParam(value = "async", defaultValue = "false") boolean async) {
+        // F02 FR-7: chốt khoá thư mục ngay tại request thread. Truyền chuỗi đã
+        // suy ra vào closure thay vì đọc lại SecurityContext trong luồng async —
+        // luồng nền không mang SecurityContext nên sẽ ném hoặc rơi về "admin".
+        final String ownerKey = ownerFolderKey(principal);
         if (async || isAsyncPayload(payload)) {
-            return submitAsyncExport(() -> executeRenderSegments(payload));
+            return submitAsyncExport(() -> executeRenderSegments(payload, ownerKey));
         }
-        return executeRenderSegments(payload);
+        return executeRenderSegments(payload, ownerKey);
     }
 
-    private ResponseEntity<?> executeRenderSegments(Map<String, Object> payload) {
+    private ResponseEntity<?> executeRenderSegments(Map<String, Object> payload, String ownerKey) {
         String lesson = (String) payload.getOrDefault("lesson", "Bai05_VongLap");
         String videoName = (String) payload.getOrDefault("video", "vibe_short.mp4");
         String defaultVideoHash = payload.get("videoHash") != null ? String.valueOf(payload.get("videoHash")).trim() : "";
         String defaultVideoUrl = payload.get("videoUrl") != null ? String.valueOf(payload.get("videoUrl")).trim() : "";
         List<?> rawSegments = (List<?>) payload.getOrDefault("segments", List.of());
-        String user = (String) payload.get("user");
+        String user = ownerKey;
         log.info("Tiếp nhận yêu cầu cắt video: user={}, lesson={}, video={}, số phân đoạn={}", user, lesson, videoName, rawSegments.size());
 
         // F04: chặn path traversal (/, \, ..) trong lesson; đồng thời chuẩn hoá ký tự đặc biệt Windows (:, *, ?...)
@@ -1796,9 +1964,13 @@ public class VideoController {
      * Phản hồi ngay HTTP 202 ACCEPTED với jobId để Client theo dõi tiến trình.
      */
     @PostMapping("/cut")
-    public ResponseEntity<?> startBatchCut(@RequestBody CutRequestDTO request) {
+    public ResponseEntity<?> startBatchCut(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @RequestBody CutRequestDTO request) {
         try {
-            CutJobResponse response = batchVideoCutService.submitCutJob(request);
+            // F02 FR-7: thư mục output/users/<khoá> lấy từ JWT, không từ body.
+            CutJobResponse response = batchVideoCutService.submitCutJob(request, ownerFolderKey(principal));
             return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
@@ -1813,20 +1985,28 @@ public class VideoController {
      * Tải về clip con đã cắt trong thư mục output (GET /api/video/download-clip?path=...).
      */
     @GetMapping("/download-clip")
-    public ResponseEntity<?> downloadClip(@RequestParam("path") String filePath,
+    public ResponseEntity<?> downloadClip(
+                                          @org.springframework.security.core.annotation.AuthenticationPrincipal
+                                          com.autocut.auth.AuthPrincipal principal,
+                                          @RequestParam("path") String filePath,
                                           @RequestParam(value = "inline", defaultValue = "false") boolean inline,
                                           @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader,
                                           jakarta.servlet.http.HttpServletResponse response) {
         Path root = outputRoot();
 
+        // F02 FR-7: giới hạn trong output/users/<userId của người gọi>. Trước đây
+        // chỉ kẹp trong output/ nên biết đường dẫn là tải được clip của người khác.
+        String ownerKey = ownerFolderKey(principal);
+        Path userScope = root.resolve("users").resolve(ownerKey);
+
         // F04: trước đây `Paths.get(filePath)` được dùng trước tiên nên
         // ?path=.env trả về nguyên nội dung tệp — lộ toàn bộ key.
         Path target;
         try {
-            target = SafePaths.resolveWithin(root, filePath);
+            target = SafePaths.resolveWithin(userScope, filePath);
         } catch (PathOutsideRootException e) {
             log.warn("Chặn tải clip ngoài thư mục cho phép: input='{}', gốc='{}', ip={}",
-                    abbreviate(filePath), root, currentRequestIp());
+                    abbreviate(filePath), userScope, currentRequestIp());
             return ResponseEntity.badRequest().build();
         }
 
@@ -1851,20 +2031,30 @@ public class VideoController {
      * thư mục output và không bao giờ xoá chính các thư mục gốc dùng chung.
      */
     @DeleteMapping("/export-dir")
-    public ResponseEntity<Map<String, Object>> deleteExportDirectory(@RequestParam("path") String dirPath) {
+    public ResponseEntity<Map<String, Object>> deleteExportDirectory(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
+            @RequestParam("path") String dirPath) {
         Path root = outputRoot();
+
+        // F02 FR-7: chỉ xoá trong output/users/<userId của người gọi>. Trước đây
+        // chỉ chặn thư mục gốc dùng chung, nên biết đường dẫn là xoá được clip
+        // đã xuất của người khác.
+        String ownerKey = ownerFolderKey(principal);
+        Path userScope = root.resolve("users").resolve(ownerKey);
+
         Path target;
         try {
-            target = SafePaths.resolveWithin(root, dirPath).toAbsolutePath().normalize();
+            target = SafePaths.resolveWithin(userScope, dirPath).toAbsolutePath().normalize();
         } catch (PathOutsideRootException e) {
             log.warn("Chặn xoá thư mục ngoài output: input='{}'", abbreviate(dirPath));
             return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Đường dẫn không hợp lệ"));
         }
 
-        Path rootAbs = root.toAbsolutePath().normalize();
-        Path relative = rootAbs.relativize(target);
+        Path scopeAbs = userScope.toAbsolutePath().normalize();
+        Path relative = scopeAbs.relativize(target);
         String firstSegment = relative.getNameCount() > 0 ? relative.getName(0).toString() : "";
-        if (target.equals(rootAbs) || firstSegment.isBlank()
+        if (target.equals(scopeAbs) || firstSegment.isBlank()
                 || (relative.getNameCount() < 2 && SHARED_OUTPUT_DIRS.contains(firstSegment))) {
             log.warn("Chặn xoá thư mục gốc dùng chung trong output: {}", relative);
             return ResponseEntity.badRequest().body(Map.of("status", "FAILED", "error", "Không được xoá thư mục gốc"));
@@ -2015,9 +2205,13 @@ public class VideoController {
      */
     @GetMapping("/download-zip")
     public ResponseEntity<byte[]> downloadZip(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
             @RequestParam("lesson") String lesson,
-            @RequestParam(value = "user", required = false) String user,
             @RequestParam(value = "paths", required = false) List<String> paths) {
+        // F02 FR-7: nén trong thư mục của người gọi. Bỏ ?user= — trước đây
+        // truyền user của người khác là tải được ZIP bài giảng của họ.
+        String user = ownerFolderKey(principal);
         if (isInvalidLessonParam(lesson)) {
             log.warn("Chặn nén ZIP: lesson không hợp lệ ('{}'), ip={}",
                     abbreviate(lesson), currentRequestIp());
@@ -2262,18 +2456,31 @@ public class VideoController {
      * Cắt và ghép các phân đoạn bất kỳ được người dùng tích chọn trên timeline
      * (liền kề hoặc cách quãng, trên 1 hoặc nhiều video nối tiếp) thành 1 tệp video MP4 duy nhất trong output/combined.
      */
+    /**
+     * Đường gọi nội bộ (test cũ) không có tham số principal — đọc từ
+     * SecurityContext. HTTP thật luôn đi qua đường có principal tường minh.
+     */
     public ResponseEntity<?> mergeSelectedClips(Map<String, Object> payload) {
-        return mergeSelectedClips(payload, false);
+        return mergeSelectedClips(currentPrincipalOrNull(), payload, false);
+    }
+
+    /** Đường gọi tường minh có principal (HTTP và test). */
+    public ResponseEntity<?> mergeSelectedClips(com.autocut.auth.AuthPrincipal principal,
+                                                Map<String, Object> payload) {
+        return mergeSelectedClips(principal, payload, false);
     }
 
     @PostMapping("/merge-clips")
     public ResponseEntity<?> mergeSelectedClips(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal
+            com.autocut.auth.AuthPrincipal principal,
             @RequestBody(required = false) Map<String, Object> payload,
             @RequestParam(value = "async", defaultValue = "false") boolean async) {
+        String ownerKey = ownerFolderKey(principal);
         if (async || isAsyncPayload(payload)) {
-            return submitAsyncExport(() -> executeMergeSelectedClips(payload));
+            return submitAsyncExport(() -> executeMergeSelectedClips(payload, ownerKey));
         }
-        return executeMergeSelectedClips(payload);
+        return executeMergeSelectedClips(payload, ownerKey);
     }
 
     private static boolean isAsyncPayload(Map<String, Object> payload) {
@@ -2333,7 +2540,13 @@ public class VideoController {
         ));
     }
 
-    private ResponseEntity<?> executeMergeSelectedClips(Map<String, Object> payload) {
+    /**
+     * Ghép clip đã chọn (dùng chung cho đường đồng bộ và bất đồng bộ).
+     *
+     * @param ownerKey khoá thư mục lấy từ JWT — không đọc {@code payload["user"]}
+     *                 vì giá trị đó do client gửi.
+     */
+    private ResponseEntity<?> executeMergeSelectedClips(Map<String, Object> payload, String ownerKey) {
         if (payload == null) {
             return ResponseEntity.badRequest().body(Map.of(
                 "status", "ERROR",
@@ -2347,7 +2560,7 @@ public class VideoController {
         String rawLesson = payload.get("lesson") != null && !String.valueOf(payload.get("lesson")).isBlank()
                 ? String.valueOf(payload.get("lesson")).trim()
                 : "clips";
-        String rawUser = payload.get("user") != null ? String.valueOf(payload.get("user")).trim() : "admin";
+        String rawUser = ownerKey != null && !ownerKey.isBlank() ? ownerKey : "admin";
 
         if (!SafePaths.isSafeSegment(rawLesson) || rawUser.contains("..") || rawUser.contains("/") || rawUser.contains("\\")) {
             return ResponseEntity.badRequest().body(Map.of(
@@ -2751,7 +2964,40 @@ public class VideoController {
         return PythonRuntime.resolveProjectRoot();
     }
 
+    /**
+     * Khoá thư mục output của người đang gọi.
+     *
+     * <p>F02 FR-7: thư mục {@code output/users/<khoá>/...} và key R2 phải suy ra
+     * từ JWT, không từ tham số client gửi lên. Dùng user id thay vì email để
+     * không lộ địa chỉ và để đổi email không làm mất dữ liệu cũ. Chỉ chứa chữ
+     * số nên không thể thoát thư mục.
+     *
+     * <p>Ném 401 khi chưa đăng nhập thay vì lặng lẽ rơi về "admin" như trước —
+     * rơi về "admin" khiến khách ghi vào thư mục của quản trị.
+     */
+    private String ownerFolderKey(com.autocut.auth.AuthPrincipal principal) {
+        if (principal == null || principal.userId() == null) {
+            throw new com.autocut.auth.AuthException(
+                    org.springframework.http.HttpStatus.UNAUTHORIZED,
+                    "AUTH_REQUIRED",
+                    "Cần đăng nhập để thao tác trên dự án.");
+        }
+        return String.valueOf(principal.userId());
+    }
 
+    /**
+     * Lấy principal từ SecurityContext cho các đường gọi nội bộ (test cũ) không
+     * nhận tham số principal. Trả null khi chưa đăng nhập để tầng gọi tự quyết.
+     */
+    private com.autocut.auth.AuthPrincipal currentPrincipalOrNull() {
+        var authentication = org.springframework.security.core.context.SecurityContextHolder
+                .getContext().getAuthentication();
+        if (authentication != null
+                && authentication.getPrincipal() instanceof com.autocut.auth.AuthPrincipal principal) {
+            return principal;
+        }
+        return null;
+    }
 
     private Path findFilePath(String relativePath) {
 

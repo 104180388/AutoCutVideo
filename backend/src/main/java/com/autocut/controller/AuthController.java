@@ -189,6 +189,8 @@ public class AuthController {
         dto.put("role", u.getRole());
         dto.put("storage_used_bytes", u.getStorageUsedBytes() != null ? u.getStorageUsedBytes() : 0L);
         dto.put("storage_limit_bytes", u.getStorageLimitBytes() != null ? u.getStorageLimitBytes() : 2147483648L);
+        // F02b — frontend cần biết gói để ẩn/hiện nút và hiện nhãn "Miễn phí"/"Pro".
+        dto.put("plan_code", u.getPlanCode() != null ? u.getPlanCode() : "FREE");
         dto.put("must_change_password", Boolean.TRUE.equals(u.getMustChangePassword()));
         return dto;
     }

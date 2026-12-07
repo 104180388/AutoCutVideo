@@ -11,6 +11,7 @@ export type ChatErrorCode =
   | "CONTEXT_LIMIT"
   | "SERVER_ERROR"
   | "HTTP_ERROR"
+  | "TIMEOUT"
   | "NETWORK_ERROR";
 
 export interface GroqUsageMetrics {
@@ -100,6 +101,13 @@ export function classifyChatError(params: {
     return "HTTP_ERROR";
   }
 
+  if (
+    params.error instanceof Error &&
+    (params.error.name === "TimeoutError" || params.error.name === "AbortError")
+  ) {
+    return "TIMEOUT";
+  }
+
   return "NETWORK_ERROR";
 }
 
@@ -154,14 +162,20 @@ export function formatChatLogLine(
 }
 
 function rotateLogIfNeeded(logPath: string, maxBytes: number): void {
-  if (!fs.existsSync(logPath)) return;
-  const stat = fs.statSync(logPath);
-  if (stat.size <= maxBytes) return;
+  let size = 0;
+  try {
+    size = fs.statSync(logPath).size;
+  } catch {
+    return;
+  }
+  if (size <= maxBytes) return;
 
-  const content = fs.readFileSync(logPath, "utf-8");
-  const lines = content.split(/\r?\n/).filter(Boolean);
-  const kept = lines.slice(Math.floor(lines.length / 2));
-  fs.writeFileSync(logPath, `${kept.join("\n")}\n`, "utf-8");
+  const backupPath = `${logPath}.1`;
+  try {
+    fs.renameSync(logPath, backupPath);
+  } catch {
+    // Request song song khác vừa xoay xong file log -> bỏ qua an toàn, không xóa/ghi đè mất bản .1
+  }
 }
 
 /**
