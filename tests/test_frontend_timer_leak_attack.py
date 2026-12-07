@@ -3,11 +3,21 @@ from pathlib import Path
 import pytest
 
 FRONTEND_PAGE_PATH = Path(__file__).resolve().parent.parent / "frontend" / "src" / "app" / "page.tsx"
+FRONTEND_SMOOTH_PROGRESS_HOOK_PATH = (
+    Path(__file__).resolve().parent.parent / "frontend" / "src" / "lib" / "useSmoothAnalysisProgress.ts"
+)
 
 
 def read_frontend_page_content() -> str:
     assert FRONTEND_PAGE_PATH.exists(), f"Không tìm thấy file: {FRONTEND_PAGE_PATH}"
     return FRONTEND_PAGE_PATH.read_text(encoding="utf-8")
+
+
+def read_smooth_progress_hook_content() -> str:
+    assert FRONTEND_SMOOTH_PROGRESS_HOOK_PATH.exists(), (
+        f"Không tìm thấy file hook tiến độ AI: {FRONTEND_SMOOTH_PROGRESS_HOOK_PATH}"
+    )
+    return FRONTEND_SMOOTH_PROGRESS_HOOK_PATH.read_text(encoding="utf-8")
 
 
 def extract_body(content: str, header_pattern: str) -> str | None:
@@ -73,9 +83,16 @@ class TestFrontendTimerLeakAttack:
         """[ATTACK 1] Tấn công ngoại lệ trong handleAnalyzeAI:
 
         Nếu API (/api/groq, /api/video/analyze) hoặc xử lý dữ liệu (normalizeContiguousSegments)
-        ném ra lỗi (exception/500/timeout), setInterval tại progressTimerRef và ticker
-        phải được đảm bảo clear 100% trong khối `finally`.
-        Nếu không có `try ... finally`, timer sẽ chạy ngầm vĩnh viễn gây memory leak!
+        ném ra lỗi (exception/500/timeout), mọi timer/vòng lặp tiến độ AI phải được dọn dẹp
+        100% qua `try ... finally` (không bao giờ chạy ngầm vô tận gây memory leak).
+
+        Cập nhật spec (feature/AI_process_display_2.0):
+        - handleAnalyzeAI đã bỏ 2 `setInterval` thô và chuyển sang hook `useSmoothAnalysisProgress`
+          (dùng `requestAnimationFrame` + fallback `setTimeout` quản lý tập trung).
+        - Nếu còn dùng `setInterval` trực tiếp trong handleAnalyzeAI: bắt buộc `clearInterval` trong `finally`.
+        - Nếu ủy quyền cho `useSmoothAnalysisProgress`: bắt buộc `handleAnalyzeAI` có `try ... finally`
+          đóng tiến độ khi thoát bất thường VÀ hook phải gọi `cancelAnimationFrame` + `clearTimeout`
+          trong `stopScheduledWork`, `fail`, và unmount cleanup.
         """
         content = read_frontend_page_content()
 
@@ -86,30 +103,56 @@ class TestFrontendTimerLeakAttack:
         )
         assert func_body is not None, "Không tìm thấy hàm handleAnalyzeAI trong page.tsx!"
 
-        # Kiểm tra xem có khối try...finally bao bọc tiến trình phân tích AI không
         has_try = "try {" in func_body or "try{" in func_body
-        has_finally = "finally {" in func_body or "finally{" in func_body
+        finally_body = extract_body(func_body, r"finally\s*\{")
 
-        # Khối finally phải chứa logic clearInterval cho các timer
-        has_clear_in_finally = False
-        if has_finally:
-            finally_match = re.search(r"finally\s*\{(.*?)\}", func_body, re.DOTALL)
-            if finally_match and "clearInterval" in finally_match.group(1):
-                has_clear_in_finally = True
+        if "setInterval" in func_body:
+            has_clear_in_finally = finally_body is not None and "clearInterval" in finally_body
+            assert has_try and has_clear_in_finally, (
+                "LỖ HỔNG RÒ RỈ BỘ NHỚ: handleAnalyzeAI khởi tạo setInterval nhưng KHÔNG có khối "
+                "`try ... finally` đảm bảo clearInterval! Khi API gặp lỗi ngoại lệ, timer sẽ bị bỏ rơi "
+                "và chạy ngầm vô tận trong V8 engine."
+            )
+            return
 
-        assert has_try and has_finally and has_clear_in_finally, (
-            "LỖ HỔNG RÒ RỈ BỘ NHỚ: handleAnalyzeAI khởi tạo setInterval nhưng KHÔNG có khối "
-            "`try ... finally` đảm bảo clearInterval! Khi API gặp lỗi ngoại lệ, timer sẽ bị bỏ rơi "
-            "và chạy ngầm vô tận trong V8 engine."
+        # Kiến trúc mới: không còn setInterval thô trong handleAnalyzeAI, ủy quyền cho useSmoothAnalysisProgress
+        assert "useSmoothAnalysisProgress" in content, (
+            "handleAnalyzeAI không dùng setInterval nhưng cũng không dùng useSmoothAnalysisProgress!"
+        )
+        assert has_try and finally_body is not None and (
+            "failAnalysisProgress" in finally_body or "resetAnalysisProgress" in finally_body
+        ), (
+            "LỖ HỔNG RÒ RỈ BỘ NHỚ: handleAnalyzeAI phải có khối `try ... finally` đảm bảo dừng "
+            "vòng lặp tiến độ AI kể cả khi thoát sớm hoặc ném lỗi bất ngờ!"
+        )
+
+        hook_src = read_smooth_progress_hook_content()
+        stop_body = extract_body(hook_src, r"const\s+stopScheduledWork\s*=\s*useCallback\(\s*\(\)\s*=>\s*\{")
+        assert stop_body is not None, "useSmoothAnalysisProgress thiếu stopScheduledWork!"
+        assert "cancelAnimationFrame" in stop_body and "clearTimeout" in stop_body, (
+            "stopScheduledWork trong useSmoothAnalysisProgress phải hủy cả requestAnimationFrame lẫn setTimeout!"
+        )
+        fail_body = extract_body(hook_src, r"const\s+fail\s*=\s*useCallback\(\s*\([^)]*\)\s*=>\s*\{")
+        assert fail_body is not None and "stopScheduledWork()" in fail_body, (
+            "fail() trong useSmoothAnalysisProgress phải gọi stopScheduledWork() để tránh leak!"
+        )
+        assert re.search(r"useEffect\(\s*\(\)\s*=>\s*\{\s*return\s*\(\)\s*=>\s*\{[\s\S]*?stopScheduledWork\(\)", hook_src), (
+            "useSmoothAnalysisProgress phải gọi stopScheduledWork() khi component unmount!"
         )
 
     def test_attack_analyze_ai_secondary_ticker_must_be_tracked_in_ref(self):
         """[ATTACK 2] Tấn công bỏ rơi timer ticker phụ:
 
-        Hàm handleAnalyzeAI khởi tạo một `ticker` (mỗi 600ms) để cập nhật tiến độ modal.
-        Nếu ticker chỉ là biến cục bộ (const ticker), khi người dùng unmount hoặc hủy tiến trình,
-        unmount cleanup KHÔNG THỂ chạm tới ticker để clear -> Gây leak closure.
-        Yêu cầu: ticker phải được lưu vào ref (ví dụ: analyzeTickerRef hoặc tickerTimerRef).
+        Không được phép khởi tạo biến cục bộ `const ticker = setInterval(...)` hay handle
+        `requestAnimationFrame`/`setTimeout` không được lưu vào `useRef` (vì unmount cleanup
+        sẽ không thể hủy -> gây memory leak closure).
+
+        Cập nhật spec (feature/AI_process_display_2.0):
+        - Timer ticker phụ ngẫu nhiên (`analyzeTickerRef`) đã bị loại bỏ hoàn toàn để sửa lỗi
+          thanh tiến độ giật 75–85% và dùng một nguồn duy nhất `useSmoothAnalysisProgress`.
+        - Nếu còn dùng `setInterval` trong handleAnalyzeAI: phải lưu vào ref (`analyzeTickerRef`/`tickerTimerRef`).
+        - Nếu dùng `useSmoothAnalysisProgress`: mọi handle `requestAnimationFrame` và `setTimeout`
+          phải được lưu trong `useRef` (`rafIdRef`, `timeoutIdRef`) và hủy khi unmount.
         """
         content = read_frontend_page_content()
 
@@ -119,14 +162,31 @@ class TestFrontendTimerLeakAttack:
         )
         assert func_body is not None, "Không tìm thấy hàm handleAnalyzeAI trong page.tsx!"
 
-        # Kiểm tra xem ticker có bị gán trực tiếp vào biến cục bộ const ticker không
         has_dangling_local_ticker = bool(re.search(r"const\s+ticker\s*=\s*setInterval", func_body))
-        has_ref_ticker = bool(re.search(r"(analyzeTickerRef|tickerTimerRef)\.current\s*=\s*setInterval", func_body))
-
-        assert not has_dangling_local_ticker and has_ref_ticker, (
+        assert not has_dangling_local_ticker, (
             "LỖ HỔNG RÒ RỈ BỘ NHỚ: ticker cập nhật modal phân tích đang dùng biến cục bộ "
-            "`const ticker = setInterval(...)`. Biến cục bộ này không thể được dọn dẹp khi "
-            "component unmount hoặc khi bị ngắt quãng giữa chừng! Phải dùng useRef."
+            "`const ticker = setInterval(...)`! Phải dùng useRef hoặc hook quản lý vòng đời."
+        )
+
+        if "setInterval" in func_body:
+            has_ref_ticker = bool(re.search(r"(analyzeTickerRef|tickerTimerRef)\.current\s*=\s*setInterval", func_body))
+            assert has_ref_ticker, (
+                "LỖ HỔNG RÒ RỈ BỘ NHỚ: handleAnalyzeAI tạo setInterval nhưng không lưu vào ref!"
+            )
+            return
+
+        hook_src = read_smooth_progress_hook_content()
+        assert "setInterval" not in hook_src, "useSmoothAnalysisProgress không được tạo setInterval ngầm!"
+        assert re.search(r"const\s+rafIdRef\s*=\s*useRef", hook_src), "Thiếu rafIdRef = useRef trong hook!"
+        assert re.search(r"const\s+timeoutIdRef\s*=\s*useRef", hook_src), "Thiếu timeoutIdRef = useRef trong hook!"
+        assert re.search(r"rafIdRef\.current\s*=\s*requestAnimationFrame\(", hook_src), (
+            "Mọi requestAnimationFrame phải được gán vào rafIdRef.current để có thể hủy khi unmount!"
+        )
+        assert re.search(r"timeoutIdRef\.current\s*=\s*setTimeout\(", hook_src), (
+            "Mọi setTimeout dự phòng phải được gán vào timeoutIdRef.current để có thể hủy khi unmount!"
+        )
+        assert "cancelAnimationFrame(rafIdRef.current)" in hook_src and "clearTimeout(timeoutIdRef.current)" in hook_src, (
+            "Hook phải hủy trực tiếp rafIdRef.current và timeoutIdRef.current!"
         )
 
     def test_attack_render_export_must_have_finally_clear_interval(self):
@@ -199,10 +259,28 @@ class TestFrontendTimerLeakAttack:
         )
         assert func_analyze is not None, "Không tìm thấy hàm handleAnalyzeAI!"
 
-        has_analyze_pre_clear = bool(re.search(r"if\s*\(\s*progressTimerRef\.current\s*\)\s*clearInterval", func_analyze))
-        has_ticker_pre_clear = bool(re.search(r"if\s*\(\s*analyzeTickerRef\.current\s*\)\s*clearInterval", func_analyze))
+        if "setInterval" in func_analyze:
+            has_analyze_pre_clear = bool(re.search(r"if\s*\(\s*progressTimerRef\.current\s*\)\s*clearInterval", func_analyze))
+            has_ticker_pre_clear = bool(re.search(r"if\s*\(\s*analyzeTickerRef\.current\s*\)\s*clearInterval", func_analyze))
+            assert has_render_pre_clear and has_analyze_pre_clear and has_ticker_pre_clear, (
+                "LỖ HỔNG RÒ RỈ BỘ NHỚ: Khi người dùng spam click, hệ thống chưa dọn sạch timer cũ "
+                "trước khi khởi tạo timer mới, dẫn đến nhiều setInterval chạy chồng chéo song song!"
+            )
+            return
 
-        assert has_render_pre_clear and has_analyze_pre_clear and has_ticker_pre_clear, (
-            "LỖ HỔNG RÒ RỈ BỘ NHỚ: Khi người dùng spam click, hệ thống chưa dọn sạch timer cũ "
-            "trước khi khởi tạo timer mới, dẫn đến nhiều setInterval chạy chồng chéo song song!"
+        # Cập nhật spec (feature/AI_process_display_2.0): handleAnalyzeAI gọi startAnalysisProgress()
+        # của useSmoothAnalysisProgress; hàm start() bắt buộc hủy vòng rAF/timeout cũ và tăng runIdRef
+        # TRƯỚC khi lên lịch frame mới để chống chạy chồng chéo khi spam click.
+        assert has_render_pre_clear, "handleRender phải dọn renderTimerRef cũ trước khi tạo timer mới!"
+        assert "startAnalysisProgress(" in func_analyze, (
+            "handleAnalyzeAI phải khởi động tiến độ qua startAnalysisProgress()!"
+        )
+        hook_src = read_smooth_progress_hook_content()
+        start_body = extract_body(hook_src, r"const\s+start\s*=\s*useCallback\(\s*\([^)]*\)\s*=>\s*\{")
+        assert start_body is not None, "Không tìm thấy hàm start() trong useSmoothAnalysisProgress!"
+        stop_pos = start_body.find("stopScheduledWork()")
+        sched_pos = start_body.find("scheduleFrame()")
+        assert stop_pos != -1 and sched_pos != -1 and stop_pos < sched_pos and "runIdRef.current += 1" in start_body, (
+            "LỖ HỔNG RÒ RỈ BỘ NHỚ: start() trong useSmoothAnalysisProgress phải gọi stopScheduledWork() "
+            "và tăng runIdRef.current TRƯỚC scheduleFrame() để chặn chạy chồng chéo khi spam click!"
         )

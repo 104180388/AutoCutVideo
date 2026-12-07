@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Segment, TranscriptData } from "@/types";
 import { formatTime, slugify, recalculateParts } from "@/lib/utils";
+import { formatDisplayPercent } from "@/lib/analysisProgress";
 import {
   Sparkles,
   Edit3,
@@ -356,9 +357,9 @@ export const TranscriptScenesPanel: React.FC<TranscriptScenesPanelProps> = ({
               Demo Mẫu
             </span>
           ) : isAnalyzing ? (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/80 animate-pulse flex items-center gap-1 shrink-0 font-mono">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/80 animate-pulse flex items-center gap-1 shrink-0 font-mono tabular-nums">
               <RefreshCw className="w-2.5 h-2.5 animate-spin" />
-              Đang phân tích: {Math.round(analysisProgress)}%
+              Đang phân tích: {formatDisplayPercent(analysisProgress, analysisProgress >= 100)}%
             </span>
           ) : isRaw ? (
             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200/80 shrink-0">
@@ -376,10 +377,10 @@ export const TranscriptScenesPanel: React.FC<TranscriptScenesPanelProps> = ({
         {isAnalyzing ? (
           <button
             disabled
-            className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-300 shrink-0 font-mono shadow-2xs"
+            className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-300 shrink-0 font-mono tabular-nums shadow-2xs"
           >
             <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600" />
-            <span>AI: {Math.round(analysisProgress)}%</span>
+            <span>AI: {formatDisplayPercent(analysisProgress, analysisProgress >= 100)}%</span>
           </button>
         ) : isRaw && onAnalyzeAI ? (
           <button
@@ -438,8 +439,12 @@ export const TranscriptScenesPanel: React.FC<TranscriptScenesPanelProps> = ({
         {/* Left Sub-strip: Numbered Scene Thumbnails */}
         <div className="w-28 sm:w-32 bg-slate-50 border-r border-slate-200/90 p-2 overflow-y-auto space-y-2.5 shrink-0 select-none">
           {/* Header hint */}
-          <div className="text-[10px] font-semibold text-slate-600 flex items-center justify-center gap-1 py-1 px-1 bg-white rounded-md border border-slate-200/80 text-center leading-tight shadow-2xs">
-            <span>{isAnalyzing ? `Đang xử lý ${Math.round(analysisProgress)}%` : "Kéo / Bấm phát"}</span>
+          <div className="text-[10px] font-semibold text-slate-600 flex items-center justify-center gap-1 py-1 px-1 bg-white rounded-md border border-slate-200/80 text-center leading-tight shadow-2xs tabular-nums">
+            <span>
+              {isAnalyzing
+                ? `Đang xử lý ${formatDisplayPercent(analysisProgress, analysisProgress >= 100)}%`
+                : "Kéo / Bấm phát"}
+            </span>
           </div>
 
           {isAnalyzing ? (
@@ -561,8 +566,8 @@ export const TranscriptScenesPanel: React.FC<TranscriptScenesPanelProps> = ({
               <div className="relative">
                 <div className="w-20 h-20 rounded-full border-4 border-indigo-200 border-t-indigo-600 animate-spin" />
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-base font-black text-indigo-700 font-mono">
-                    {Math.round(analysisProgress)}%
+                  <span className="text-base font-black text-indigo-700 font-mono tabular-nums">
+                    {formatDisplayPercent(analysisProgress, analysisProgress >= 100)}%
                   </span>
                 </div>
               </div>
@@ -578,15 +583,21 @@ export const TranscriptScenesPanel: React.FC<TranscriptScenesPanelProps> = ({
 
               {/* Progress bar container */}
               <div className="w-full max-w-xs space-y-1">
-                <div className="flex justify-between text-[11px] font-bold text-slate-600 font-mono">
+                <div className="flex justify-between text-[11px] font-bold text-slate-600 font-mono tabular-nums">
                   <span>Tiến độ hoàn thành</span>
-                  <span className="text-indigo-700 font-black">{Math.round(analysisProgress)}%</span>
+                  <span className="text-indigo-700 font-black">
+                    {formatDisplayPercent(analysisProgress, analysisProgress >= 100)}%
+                  </span>
                 </div>
                 <div className="w-full bg-slate-200 rounded-full h-2.5 overflow-hidden border border-slate-300 shadow-inner">
                   <div
-                    className="bg-gradient-to-r from-indigo-500 via-indigo-600 to-violet-600 h-full rounded-full transition-all duration-300 ease-out shadow-xs"
-                    style={{ width: `${Math.min(100, Math.max(5, analysisProgress))}%` }}
-                  />
+                    className="bg-gradient-to-r from-indigo-500 via-indigo-600 to-violet-600 w-full h-full rounded-full transition-transform duration-150 ease-linear will-change-transform relative overflow-hidden shadow-xs"
+                    style={{
+                      transform: `translateX(${Math.min(100, Math.max(3, analysisProgress)) - 100}%)`,
+                    }}
+                  >
+                    <div className="absolute inset-0 w-1/2 autocut-progress-shimmer pointer-events-none" />
+                  </div>
                 </div>
               </div>
 
