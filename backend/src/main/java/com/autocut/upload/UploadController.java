@@ -81,12 +81,13 @@ public class UploadController {
 
     @ExceptionHandler(UploadException.class)
     public ResponseEntity<Map<String, Object>> handleUploadException(UploadException ex) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("errorCode", ex.getErrorCode());
-        body.put("error", ex.getMessage());
+        // AD-5: lỗi trả theo dạng { "error": { "code", "message", "details" } }.
+        Map<String, Object> inner = new LinkedHashMap<>();
+        inner.put("code", ex.getErrorCode());
+        inner.put("message", ex.getMessage());
         if (!ex.getDetails().isEmpty()) {
-            body.put("details", ex.getDetails());
+            inner.put("details", ex.getDetails());
         }
-        return ResponseEntity.status(ex.getHttpStatus()).body(body);
+        return ResponseEntity.status(ex.getHttpStatus()).body(Map.of("error", inner));
     }
 }

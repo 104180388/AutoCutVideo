@@ -18,9 +18,6 @@ public interface UploadRepository extends JpaRepository<UploadEntity, UUID> {
     Optional<UploadEntity> findFirstByOwnerIdAndFingerprintAndStatusIn(
             Long ownerId, String fingerprint, Collection<UploadStatus> statuses);
 
-    Optional<UploadEntity> findFirstByOwnerIdIsNullAndFingerprintAndStatusIn(
-            String fingerprint, Collection<UploadStatus> statuses);
-
     @Modifying
     @Transactional
     @Query("""

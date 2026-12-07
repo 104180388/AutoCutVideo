@@ -80,6 +80,11 @@ public class SecurityConfig {
                         // Các endpoint yêu cầu biết "ai đang gọi" thì vẫn phải đăng nhập:
                         // /api/v1/auth/me, change-password và /tickets cần danh tính thật.
                         .requestMatchers("/api/v1/auth/**").authenticated()
+                        // F02/AD-5: API upload cần biết người gọi là ai để ghi tệp vào
+                        // đúng thư mục và để không ai đọc được phiên upload của người khác.
+                        // Trước đây rơi vào anyRequest().permitAll() nên request ẩn danh
+                        // vẫn tạo được phiên và rơi vào thư mục 'guest' dùng chung.
+                        .requestMatchers("/api/v1/uploads/**").authenticated()
                         // F06: phần còn lại mở cho cả người chưa đăng nhập. Hàng rào giới hạn
                         // nằm ở RateLimitFilter với bảng riêng cho guest (analyze 1/ngày,
                         // render 2/ngày) — chặt hơn hẳn user đã đăng nhập.

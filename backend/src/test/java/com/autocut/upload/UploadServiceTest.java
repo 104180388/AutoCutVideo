@@ -211,4 +211,29 @@ class UploadServiceTest {
         Assertions.assertEquals(HttpStatus.NOT_FOUND, ex.getHttpStatus());
         Assertions.assertEquals("UPLOAD_NOT_FOUND", ex.getErrorCode());
     }
+
+    @Test
+    @DisplayName("F02: khởi tạo upload khi chưa đăng nhập bị từ chối 401")
+    void initUpload_anonymous_gets401() {
+        UploadException ex = Assertions.assertThrows(UploadException.class,
+                () -> uploadService.initUpload(null, "a.mp4", 1024L, "video/mp4", "fp"));
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, ex.getHttpStatus());
+        Assertions.assertEquals("AUTH_REQUIRED", ex.getErrorCode());
+    }
+
+    @Test
+    @DisplayName("F02: không đọc được phiên upload có ownerId null (phiên guest cũ) nếu không phải admin")
+    void legacyGuestUpload_notReadableByOthers() {
+        UUID id = UUID.randomUUID();
+        UploadEntity legacy = new UploadEntity();
+        legacy.setId(id);
+        legacy.setOwnerId(null);          // phiên guest cũ trước khi vá
+        legacy.setStatus(UploadStatus.IN_PROGRESS);
+        Mockito.when(uploadRepository.findById(id)).thenReturn(Optional.of(legacy));
+
+        UploadException ex = Assertions.assertThrows(UploadException.class,
+                () -> uploadService.getUploadStatus(id, 2L, false));
+        Assertions.assertEquals(HttpStatus.NOT_FOUND, ex.getHttpStatus(),
+                "Phiên ownerId null không được coi là 'của mọi người'");
+    }
 }

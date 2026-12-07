@@ -59,6 +59,13 @@ public class UploadService {
                                           long fileSize,
                                           String contentType,
                                           String fingerprint) {
+        // F02/AD-5: mọi phiên upload phải thuộc một người dùng thật. Cho phép
+        // ownerId null thì mọi khách ẩn danh dùng chung thư mục 'guest' và đọc
+        // được phiên của nhau.
+        if (ownerId == null) {
+            throw new UploadException(HttpStatus.UNAUTHORIZED,
+                    "AUTH_REQUIRED", "Cần đăng nhập để tải video lên");
+        }
         String ext = extractAllowedExtension(fileName);
         if (ext == null || contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("video/")) {
             throw new UploadException(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
@@ -78,9 +85,8 @@ public class UploadService {
         }
 
         List<UploadStatus> activeStatuses = List.of(UploadStatus.IN_PROGRESS, UploadStatus.COMPLETING);
-        Optional<UploadEntity> existingOpt = ownerId != null
-                ? uploadRepository.findFirstByOwnerIdAndFingerprintAndStatusIn(ownerId, fingerprint, activeStatuses)
-                : uploadRepository.findFirstByOwnerIdIsNullAndFingerprintAndStatusIn(fingerprint, activeStatuses);
+        Optional<UploadEntity> existingOpt = uploadRepository
+                .findFirstByOwnerIdAndFingerprintAndStatusIn(ownerId, fingerprint, activeStatuses);
 
         if (existingOpt.isPresent()) {
             UploadEntity existing = existingOpt.get();
@@ -93,8 +99,7 @@ public class UploadService {
         }
 
         int totalParts = Math.max(1, (int) Math.ceil((double) fileSize / DEFAULT_PART_SIZE));
-        String ownerFolder = ownerId != null ? String.valueOf(ownerId) : "guest";
-        String r2Key = "autocut/users/" + ownerFolder + "/originals/" + UUID.randomUUID() + ext;
+        String r2Key = "autocut/users/" + ownerId + "/originals/" + UUID.randomUUID() + ext;
         String r2UploadId = r2Service.createMultipartUpload(r2Key, contentType);
 
         UploadEntity entity = new UploadEntity();
@@ -261,7 +266,10 @@ public class UploadService {
         UploadEntity upload = uploadRepository.findById(id)
                 .orElseThrow(() -> new UploadException(HttpStatus.NOT_FOUND,
                         "UPLOAD_NOT_FOUND", "Không tìm thấy phiên upload: " + id));
-        if (!isAdmin && upload.getOwnerId() != null && !upload.getOwnerId().equals(requesterId)) {
+        // F02/AD-2: không có quyền thì trả 404 để không lộ phiên có thật.
+        // Trước đây còn điều kiện `getOwnerId() != null` nên mọi phiên ownerId null
+        // (toàn bộ phiên guest) bỏ qua kiểm quyền: biết uploadId là xem và ghi tiếp được.
+        if (!isAdmin && !java.util.Objects.equals(upload.getOwnerId(), requesterId)) {
             throw new UploadException(HttpStatus.NOT_FOUND,
                     "UPLOAD_NOT_FOUND", "Không tìm thấy phiên upload: " + id);
         }
