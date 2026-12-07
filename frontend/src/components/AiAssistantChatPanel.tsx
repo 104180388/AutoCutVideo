@@ -57,6 +57,7 @@ export interface ChatMessage {
   actionPreviews?: ChatActionPreview[];
   proposalStatus?: ProposalStatus;
   proposalNote?: string;
+  requiresConfirmation?: boolean;
   appliedSegmentsFingerprint?: string;
   seekActions?: SeekAction[];
   rejectedReasons?: string[];
@@ -416,7 +417,13 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
 
     const pendingMsg = [...messages]
       .reverse()
-      .find((m) => m.proposalStatus === "pending" && m.proposedActions && m.proposedActions.length > 0);
+      .find(
+        (m) =>
+          m.proposalStatus === "pending" &&
+          (m.requiresConfirmation ?? true) &&
+          m.proposedActions &&
+          m.proposedActions.length > 0
+      );
 
     if (pendingMsg?.proposedActions) {
       const intent = classifyConfirmationIntent(trimmed);
@@ -652,10 +659,12 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
       const proposedActions: ChatTimelineAction[] = Array.isArray(data.actions) ? data.actions : [];
       const seekActions: SeekAction[] = Array.isArray(data.seekActions) ? data.seekActions : [];
       const rejectedReasons: string[] = Array.isArray(data.rejectedReasons) ? data.rejectedReasons : [];
-
       // Mọi yêu cầu chỉnh sửa phân đoạn luôn dừng ở trạng thái chờ xác nhận trước khi thực sự thay đổi timeline
       const nextStatus: ProposalStatus | undefined =
         proposedActions.length > 0 ? "pending" : undefined;
+      const requiresConfirmation =
+        proposedActions.length > 0 &&
+        (Boolean(data.requiresConfirmation) || nextStatus === "pending");
 
       setMessages((prev) => {
         const latestSegments = segmentsRef.current;
@@ -684,6 +693,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
             provider: data.provider || ASSISTANT_LABEL,
             proposedActions: proposedActions.length > 0 ? proposedActions : undefined,
             proposalStatus: nextStatus,
+            requiresConfirmation: proposedActions.length > 0 ? requiresConfirmation : undefined,
             seekActions: seekActions.length > 0 ? seekActions : undefined,
             rejectedReasons: rejectedReasons.length > 0 ? rejectedReasons : undefined,
           },
@@ -973,7 +983,7 @@ export const AiAssistantChatPanel: React.FC<AiAssistantChatPanelProps> = ({
                       </div>
                     )}
 
-                    {msg.proposalStatus === "pending" && (
+                    {msg.proposalStatus === "pending" && (msg.requiresConfirmation ?? true) && (
                       <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <button
                           type="button"
