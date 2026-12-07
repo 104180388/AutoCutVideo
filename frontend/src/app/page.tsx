@@ -17,6 +17,7 @@ import {
   mergeSelectedClipsBackend,
   deleteExportDirectory,
   uploadVideoFile,
+  fetchVideoPeaks,
   API_BASE,
 } from "@/lib/api";
 import {
@@ -260,6 +261,24 @@ export default function Home() {
   const [videoLibrary, setVideoLibrary] = useState<VideoLibraryItem[]>([]);
   const [undoStack, setUndoStack] = useState<Segment[][]>([]);
   const [redoStack, setRedoStack] = useState<Segment[][]>([]);
+  const [audioPeaks, setAudioPeaks] = useState<number[]>([]);
+
+  useEffect(() => {
+    if (!isSessionLoaded || !data.lesson) return;
+    let cancelled = false;
+    const userKey = currentUser?.id || currentUser?.username || "admin";
+    fetchVideoPeaks(data.lesson, userKey, data.video).then((res) => {
+      if (cancelled) return;
+      if (res.source === "api" && res.data && Array.isArray(res.data.peaks)) {
+        setAudioPeaks(res.data.peaks);
+      } else {
+        setAudioPeaks([]);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSessionLoaded, data.lesson, data.video, currentUser?.id, currentUser?.username]);
 
   // Video Library cards on left column
   const [libraryCards, setLibraryCards] = useState<LibraryVideoCard[]>(DEFAULT_LIBRARY_CARDS);
@@ -2410,6 +2429,7 @@ export default function Home() {
         joinedVideos={joinedVideos}
         volume={volume}
         isMuted={isMuted}
+        audioPeaks={audioPeaks}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
         checkedSegmentIds={validCheckedTimelineIds}

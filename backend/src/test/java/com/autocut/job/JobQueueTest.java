@@ -45,12 +45,24 @@ class JobQueueTest {
     @Autowired
     private UserRepository userRepository;
 
+    /** F02: can don video truoc users — xem chu thich trong clean(). */
+    @Autowired
+    private com.autocut.repository.VideoRepository videoRepository;
+
+    @Autowired
+    private com.autocut.auth.VideoAccessRepository videoAccessRepository;
+
     /** jobs.owner_id có khoá ngoại tới users, nên phải có user thật. */
     private Long owner1;
     private Long owner2;
 
     @BeforeEach
     void clean() {
+        // Từ F02, videos.owner_id trỏ tới users nên xoá users khi còn video sẽ bị
+        // khoá ngoại chặn. H2 dùng chung giữa các @SpringBootTest, video của test
+        // khác còn sót lại là đủ để bài này đỏ.
+        videoAccessRepository.deleteAll();
+        videoRepository.deleteAll();
         repository.deleteAll();
         userRepository.deleteAll();
         owner1 = userRepository.save(new UserEntity("job-owner1@test.local", "x", "Chủ 1", "INSTRUCTOR")).getId();

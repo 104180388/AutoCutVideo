@@ -23,6 +23,13 @@ public class UserEntity {
     @Column(name = "role", length = 20, nullable = false)
     private String role = "INSTRUCTOR";
 
+    /**
+     * Gói cước (F02b). Không đặt tên {@code plan} để khỏi nhầm với {@code java.util.function}.
+     * DEFAULT 'FREE' khớp migration: INSERT không ghi cột này vẫn chạy.
+     */
+    @Column(name = "plan_code", length = 20, nullable = false)
+    private String planCode = "FREE";
+
     @Column(name = "storage_used_bytes", nullable = false)
     private Long storageUsedBytes = 0L;
 
@@ -84,6 +91,9 @@ public class UserEntity {
     public void setFullName(String fullName) { this.fullName = fullName; }
     public String getRole() { return role; }
     public void setRole(String role) { this.role = role; }
+
+    public String getPlanCode() { return planCode; }
+    public void setPlanCode(String planCode) { this.planCode = planCode; }
     public Long getStorageUsedBytes() { return storageUsedBytes; }
     public void setStorageUsedBytes(Long storageUsedBytes) { this.storageUsedBytes = storageUsedBytes; }
     public Long getStorageLimitBytes() { return storageLimitBytes; }
